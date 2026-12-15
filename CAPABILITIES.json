@@ -10,7 +10,7 @@
       "completeness_percent": 100,
       "owner_module": "braind.db.schema",
       "test_file": "tests/test_vocabulary_sync.py",
-      "description": "Single-source constants.py generating all 30 SQLite CHECK constraints and WAL 17-table schema (v1.3.0: witness code_fingerprint_json + staleness/diff/portability canonical run_events)."
+      "description": "Single-source constants.py generating all 34 SQLite enum CHECK constraints and WAL 19-table schema (v1.3.0: witness code_fingerprint_json, staleness/diff/portability canonical run_events, project_todos, and master_rules)."
     },
     {
       "id": "plr_obligations_and_branching",
@@ -18,7 +18,7 @@
       "completeness_percent": 100,
       "owner_module": "braind.plr.engine",
       "test_file": "tests/test_plr_obligations.py",
-      "description": "Obligation DAG compiler & mid-flight refinement (plr_obligation_refine), zero-eval SatisfactionSpec, Hard NML pre-filter (wall not penalty), 20-op S_b branching, dominance pruning, LFL retention, Proof Ladder, 0.50 cap, 0.80 Publish Gate, deterministic override, obligation-local repair."
+      "description": "Obligation DAG compiler, mid-flight refinement (plr_obligation_refine), structural goal revision with diff tracking (plr_goal_revise), zero-eval SatisfactionSpec, Hard NML pre-filter (wall not penalty), 21-op S_b branching, dominance pruning, LFL retention, Proof Ladder, 0.50 cap, 0.80 Publish Gate, deterministic override, obligation-local repair."
     },
     {
       "id": "coherence_anchor_and_compaction",
@@ -50,7 +50,7 @@
       "completeness_percent": 100,
       "owner_module": "braind.memory.store",
       "test_file": "tests/test_memory_scopes.py",
-      "description": "Markdown Working Set + §7 natural-use forbidden phrases, strict global/user/project/thread scopes, verbatim bookmarks, 30-day forget/restore/purge tombstones, FTS5 + cosine hybrid recall."
+      "description": "Markdown Working Set + §7 natural-use forbidden phrases, strict global/user/project/thread scopes, verbatim bookmarks, 30-day forget/restore/purge tombstones, FTS5 + cosine hybrid recall, shared User+Agent project To-Do list (project_todos), and standing Master Agent Rules (master_rules) injected into the indestructible Hard Floor of brain_context_pack."
     },
     {
       "id": "bitemporal_kg_and_idle_dreaming",
@@ -82,7 +82,7 @@
       "completeness_percent": 100,
       "owner_module": "braind.mcp_server.server",
       "test_file": "tests/test_mcp_e2e.py",
-      "description": "Official MCP server (29 tools incl. plr_verify_command, plr_check_staleness, plr_check_diff, memory_dream_review, brain_export, brain_diagnostics, plr_render_tree, 4 MCL tools + 3 brain:// resources), CLI (init/mcp/status/doctor/dream/verify-cmd/check-diff/install-hook/setup-hosts/reindex-embeddings/export/import/install-skills/render-tree/serve-events), local HTTP/SSE telemetry + interactive HTML Cockpit Panels (/tree, /dream, /panel/audit, /panel/diagnostics)."
+      "description": "Official MCP server (32 tools incl. plr_goal_revise, plr_verify_command, plr_check_staleness, plr_check_diff, memory_dream_review, brain_export, brain_diagnostics, plr_render_tree, project_todo, master_rules, 4 MCL tools + 3 brain:// resources), CLI (17 commands: init/mcp/status/doctor/dream/verify-cmd/check-diff/install-hook/setup-hosts/reindex-embeddings/export/import/install-skills/todo/rules/render-tree/serve-events), local HTTP/SSE telemetry + interactive HTML Visual Cockpit (/tree, /current, /memory, /takeover, /kickoff, /revise, /status, /todo, /rules, /help, /dream, /panel/audit, /panel/diagnostics)."
     },
     {
       "id": "offline_embeddings_host_setup_and_portability",
