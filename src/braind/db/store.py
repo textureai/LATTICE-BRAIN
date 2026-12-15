@@ -70,15 +70,19 @@ class BrainStore:
                 cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
                 if "rationale" not in cols:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN rationale TEXT NOT NULL DEFAULT ''")
-            # Idempotent v1.2.0 migration: upgrade `run_events` CHECK constraint to include new canonical event types
+            # Idempotent v1.3.0 migration: add `code_fingerprint_json` to `witnesses`
+            wit_cols = {r["name"] for r in conn.execute("PRAGMA table_info(witnesses)").fetchall()}
+            if "code_fingerprint_json" not in wit_cols:
+                conn.execute("ALTER TABLE witnesses ADD COLUMN code_fingerprint_json TEXT")
+            # Idempotent v1.2.0/v1.3.0 migration: upgrade `run_events` CHECK constraint to include all canonical event types
             # while preserving every existing row and exact `seq` autoincrement value.
             re_sql_row = conn.execute(
                 "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'run_events'"
             ).fetchone()
-            if re_sql_row and "mcl_reflection_steered" not in str(re_sql_row["sql"]):
+            if re_sql_row and any(ev not in str(re_sql_row["sql"]) for ev in RUN_EVENT_TYPES):
                 conn.execute(
                     f"""
-                    CREATE TABLE run_events__v120 (
+                    CREATE TABLE run_events__migrated (
                         seq INTEGER PRIMARY KEY AUTOINCREMENT,
                         event_id TEXT NOT NULL UNIQUE,
                         project_id TEXT NOT NULL,
@@ -93,7 +97,7 @@ class BrainStore:
                 )
                 conn.execute(
                     """
-                    INSERT INTO run_events__v120(
+                    INSERT INTO run_events__migrated(
                         seq, event_id, project_id, thread_id, goal_id,
                         event_type, actor, payload_json, created_at
                     )
@@ -104,7 +108,7 @@ class BrainStore:
                     """
                 )
                 conn.execute("DROP TABLE run_events")
-                conn.execute("ALTER TABLE run_events__v120 RENAME TO run_events")
+                conn.execute("ALTER TABLE run_events__migrated RENAME TO run_events")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_run_events_scope ON run_events(project_id, thread_id, seq)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_run_events_goal ON run_events(goal_id, seq)")
             conn.execute(

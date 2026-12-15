@@ -435,3 +435,49 @@ class MemoryStore:
                     (limit,),
                 ).fetchall()
         return [dict(r) for r in rows]
+
+    def reindex_embeddings(self, *, project_id: str | None = None) -> dict[str, Any]:
+        """Re-compute and persist `memory_embeddings` for all active memories using the current Embedder."""
+        now = utcnow_iso()
+        with self.store.readonly() as conn:
+            if project_id:
+                rows = conn.execute(
+                    """
+                    SELECT memory_id, title, content_text
+                    FROM memory_items
+                    WHERE state = 'active' AND project_id = ?
+                    """,
+                    (project_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT memory_id, title, content_text FROM memory_items WHERE state = 'active'"
+                ).fetchall()
+
+        updates: list[tuple[str, str, int, bytes, str]] = []
+        for r in rows:
+            vec = self.embedder.embed(f"{r['title']}\n{r['content_text']}")
+            updates.append(
+                (r["memory_id"], self.embedder.model_id, int(vec.shape[0]), vector_to_blob(vec), now)
+            )
+
+        with self.store.transaction() as conn:
+            conn.executemany(
+                """
+                INSERT INTO memory_embeddings(memory_id, model, dim, vector_blob, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(memory_id) DO UPDATE SET
+                    model = excluded.model,
+                    dim = excluded.dim,
+                    vector_blob = excluded.vector_blob,
+                    updated_at = excluded.updated_at
+                """,
+                updates,
+            )
+
+        return {
+            "project_id": project_id,
+            "reindexed_count": len(updates),
+            "model_id": self.embedder.model_id,
+            "diagnostics": self.embedder.diagnostics(),
+        }

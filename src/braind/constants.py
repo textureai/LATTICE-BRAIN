@@ -433,6 +433,10 @@ RUN_EVENT_TYPES: tuple[str, ...] = (
     "verifier_verdict",
     "mcl_decision_recorded",
     "mcl_reflection_steered",
+    "witness_stale_code_changed",
+    "diff_checked",
+    "bundle_exported",
+    "bundle_imported",
 )
 
 # ---------------------------------------------------------------------------

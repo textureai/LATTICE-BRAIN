@@ -1,7 +1,7 @@
 {
   "product": "LATTICE-BRAIN",
   "version": "0.1.0",
-  "schema_version": "1.2.0",
+  "schema_version": "1.3.0",
   "updated_at": "2026-12-15",
   "subsystems": [
     {
@@ -10,7 +10,7 @@
       "completeness_percent": 100,
       "owner_module": "braind.db.schema",
       "test_file": "tests/test_vocabulary_sync.py",
-      "description": "Single-source constants.py generating all 30 SQLite CHECK constraints and WAL 17-table schema (including v1.1.0 rationales and v1.2.0 mcl_telemetry)."
+      "description": "Single-source constants.py generating all 30 SQLite CHECK constraints and WAL 17-table schema (v1.3.0: witness code_fingerprint_json + staleness/diff/portability canonical run_events)."
     },
     {
       "id": "plr_obligations_and_branching",
@@ -33,8 +33,8 @@
       "status": "implemented",
       "completeness_percent": 100,
       "owner_module": "braind.verifiers.claim_truth",
-      "test_file": "tests/test_closure_and_truth.py",
-      "description": "AST Claim-Truth verifier (VACUOUS_SUCCESS_ON_EXCEPTION, WRITE_CLAIM_WITHOUT_ROWCOUNT) + fail-closed tri-state deterministic check runner."
+      "test_file": "tests/test_epistemic_guards.py",
+      "description": "Multi-language Claim-Truth verifier (Python AST + TS/JS, Go, Rust static checks), unforgeable server-executed `plr_verify_command` witnesses, git HEAD/file SHA-256 code-change staleness tracking, and Hard NML + Claim-Truth Diff Guard (`braind check-diff` + pre-commit hook)."
     },
     {
       "id": "portals_engine",
@@ -82,7 +82,15 @@
       "completeness_percent": 100,
       "owner_module": "braind.mcp_server.server",
       "test_file": "tests/test_mcp_e2e.py",
-      "description": "Official MCP server (23 tools incl. plr_render_tree & 4 MCL tools + 3 brain:// resources, stdio & Streamable HTTP), CLI (init/mcp/status/doctor/dream/install-skills/render-tree/serve-events), local HTTP/SSE telemetry + /tree interactive Reasoning Tree-Grid visualizer + /api/mcl endpoint."
+      "description": "Official MCP server (29 tools incl. plr_verify_command, plr_check_staleness, plr_check_diff, memory_dream_review, brain_export, brain_diagnostics, plr_render_tree, 4 MCL tools + 3 brain:// resources), CLI (init/mcp/status/doctor/dream/verify-cmd/check-diff/install-hook/setup-hosts/reindex-embeddings/export/import/install-skills/render-tree/serve-events), local HTTP/SSE telemetry + interactive HTML Cockpit Panels (/tree, /dream, /panel/audit, /panel/diagnostics)."
+    },
+    {
+      "id": "offline_embeddings_host_setup_and_portability",
+      "status": "implemented",
+      "completeness_percent": 100,
+      "owner_module": "braind.portability",
+      "test_file": "tests/test_hosts_and_embeddings.py",
+      "description": "One-command multi-host MCP installer (`braind setup-hosts`) with backups & live stdio probe, optional offline semantic embeddings (`local_onnx`/`ollama`/`auto` + `reindex-embeddings`), and portable SHA-256 JSON bundle + PR Audit Markdown/HTML export & idempotent import."
     },
     {
       "id": "openharness_acp_bridge",

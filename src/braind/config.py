@@ -30,8 +30,9 @@ class StorageConfig(BaseModel):
 class EmbeddingsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    provider: Literal["local_hash", "ollama", "openai"] = "local_hash"
+    provider: Literal["local_hash", "local_onnx", "ollama", "openai", "auto"] = "local_hash"
     model: str = "nomic-embed-text"
+    onnx_model: str = "BAAI/bge-small-en-v1.5"
     base_url: str = "http://localhost:11434/v1"
     api_key_env: str = ""
     dim: int = Field(default=128, ge=16, le=4096)

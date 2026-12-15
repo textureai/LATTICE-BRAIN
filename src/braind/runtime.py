@@ -95,6 +95,14 @@ class BrainRuntime:
                     (project_id,),
                 ).fetchall()
             ]
+        # Auto-check code-change staleness across active goals BEFORE reading open obligations
+        stale_downgrades: list[dict[str, Any]] = []
+        for g in active_goals:
+            s_rep = self.plr.check_code_staleness(g["goal_id"])
+            if s_rep["downgraded_obligations"]:
+                stale_downgrades.extend(s_rep["downgraded_obligations"])
+
+        with self.store.readonly() as conn:
             open_obligations: list[dict[str, Any]] = []
             lfl_dead_ends: list[dict[str, Any]] = []
             for g in active_goals:
@@ -149,6 +157,12 @@ class BrainRuntime:
             for o in open_obligations:
                 floor_lines.append(
                     f"- [{o['obligation_id']}] ({o['status']}/{o['proof_status']}) {o['title']} | kill: {o['falsification_condition']}"
+                )
+        if stale_downgrades:
+            floor_lines.append("## STALE OBLIGATIONS (CODE CHANGED — MUST RE-VERIFY)")
+            for sd in stale_downgrades:
+                floor_lines.append(
+                    f"- [{sd['obligation_id']}] {sd['title']} -> {', '.join(sd['reasons'])}"
                 )
         floor_text = "\n".join(floor_lines)
 
@@ -226,6 +240,7 @@ class BrainRuntime:
             "lfl_dead_end_count": len(lfl_dead_ends),
             "recalled_memory_count": len(recalled["items"]),
             "active_portal_count": len(active_portals),
+            "stale_obligations_downgraded": stale_downgrades,
             "mcl_guidance": mcl_guidance,
             "scope_mix": recalled["scope_mix"],
             **compacted,

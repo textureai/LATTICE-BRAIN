@@ -202,3 +202,76 @@ class IdleDreamingEngine:
             "status": "approved" if approve else "rejected",
             "written_memory_id": written_memory_id,
         }
+
+    def list_proposals(
+        self,
+        *,
+        project_id: str | None = None,
+        status: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """List Idle Dreaming proposals with decoded payload & evidence refs."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if project_id:
+            clauses.append("project_id = ?")
+            params.append(project_id)
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(limit, 500)))
+        sql = (
+            "SELECT proposal_id, project_id, kind, status, title, payload_json, "
+            "evidence_refs_json, fingerprint, created_at, reviewed_at "
+            f"FROM dream_proposals {where} "
+            "ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 WHEN 'rejected' THEN 2 ELSE 3 END, "
+            "created_at DESC LIMIT ?"
+        )
+        with self.store.readonly() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            out.append(
+                {
+                    "proposal_id": r["proposal_id"],
+                    "project_id": r["project_id"],
+                    "kind": r["kind"],
+                    "status": r["status"],
+                    "title": r["title"],
+                    "payload": json.loads(r["payload_json"]),
+                    "evidence_refs": json.loads(r["evidence_refs_json"]),
+                    "fingerprint": r["fingerprint"],
+                    "created_at": r["created_at"],
+                    "reviewed_at": r["reviewed_at"],
+                }
+            )
+        return out
+
+    def get_dream_board(
+        self,
+        *,
+        project_id: str | None = None,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        """Return full Dreaming review board snapshot (counts by status/kind + proposals)."""
+        proposals = self.list_proposals(project_id=project_id, limit=limit)
+        by_status = {"pending": 0, "approved": 0, "rejected": 0, "stale": 0}
+        by_kind = {"memory_candidate": 0, "contradiction_boundary": 0, "portal_candidate": 0}
+        projects: set[str] = set()
+        for p in proposals:
+            st = p["status"]
+            kd = p["kind"]
+            if st in by_status:
+                by_status[st] += 1
+            if kd in by_kind:
+                by_kind[kd] += 1
+            projects.add(p["project_id"])
+        return {
+            "project_id": project_id,
+            "projects": sorted(projects),
+            "total": len(proposals),
+            "by_status": by_status,
+            "by_kind": by_kind,
+            "proposals": proposals,
+        }

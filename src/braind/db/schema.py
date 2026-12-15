@@ -38,7 +38,7 @@ from braind.constants import (
     WITNESS_KINDS,
 )
 
-SCHEMA_VERSION = "1.2.0"
+SCHEMA_VERSION = "1.3.0"
 
 
 def sql_check(column: str, values: tuple[str, ...], *, nullable: bool = False) -> str:
@@ -181,6 +181,7 @@ def build_ddl_statements() -> list[str]:
             source_artifact_id TEXT NOT NULL,
             payload_json TEXT NOT NULL,
             payload_sha256 TEXT NOT NULL,
+            code_fingerprint_json TEXT,
             created_at TEXT NOT NULL
         )
         """,

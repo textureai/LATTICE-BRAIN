@@ -251,6 +251,7 @@ class WitnessSubmitInput(BaseModel):
     independence_group: str = Field(min_length=1)
     source_artifact_id: str = Field(min_length=1)
     payload: dict[str, Any]
+    code_fingerprint: dict[str, Any] | None = None
     actor: str = "verifier"
 
     @field_validator("witness_kind")

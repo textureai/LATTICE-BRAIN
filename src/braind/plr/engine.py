@@ -20,6 +20,8 @@ from braind.constants import (
 )
 from braind.db.store import BrainStore, new_id, utcnow_iso
 from braind.plr.closure import evaluate_publish_gate
+from braind.verifiers.claim_truth import run_deterministic_command
+from braind.verifiers.staleness import capture_code_fingerprint, evaluate_fingerprint_staleness
 from braind.plr.models import (
     BranchScoreComponents,
     BranchStepInput,
@@ -829,8 +831,8 @@ class PLREngine:
                     witness_id, goal_id, obligation_id, branch_id,
                     witness_kind, verdict, confidence, confidence_basis,
                     independence_group, source_artifact_id, payload_json,
-                    payload_sha256, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    payload_sha256, code_fingerprint_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     wid,
@@ -845,6 +847,7 @@ class PLREngine:
                     inp.source_artifact_id,
                     canonical_payload,
                     payload_hash,
+                    json.dumps(inp.code_fingerprint, sort_keys=True) if inp.code_fingerprint else None,
                     now,
                 ),
             )
@@ -1052,6 +1055,180 @@ class PLREngine:
         }
 
     # ------------------------------------------------------------------
+    # Unforgeable Server-Executed Deterministic Witness (#1) & Staleness (#2)
+    # ------------------------------------------------------------------
+
+    def verify_command(
+        self,
+        *,
+        goal_id: str,
+        obligation_id: str,
+        argv: list[str],
+        cwd: str | None = None,
+        watch_paths: list[str] | None = None,
+        branch_id: str | None = None,
+        witness_kind: str = "deterministic_test",
+        independence_group: str = "braind_verify_command",
+        timeout_s: float = 60.0,
+        actor: str = "braind_verifier",
+    ) -> dict[str, Any]:
+        """Execute a deterministic verification command inside `braind` and directly mint an unforgeable witness.
+
+        Prevents agents from self-reporting fake `deterministic_compute` witnesses by running the
+        command server-side (`shell=False`), recording real exit code + truncated stdout/stderr +
+        SHA-256 digest + git HEAD / watched-file SHA-256 fingerprints, and persisting the witness
+        with `provenance="server_executed"`.
+        """
+        verdict_obj = run_deterministic_command(argv, cwd=cwd, timeout_s=timeout_s)
+        fingerprint = capture_code_fingerprint(repo_root=cwd, watch_paths=watch_paths)
+        output_digest = hashlib.sha256(
+            json.dumps(
+                {
+                    "argv": argv,
+                    "cwd": cwd,
+                    "verdict": verdict_obj.verdict,
+                    "evidence": verdict_obj.evidence,
+                },
+                sort_keys=True,
+            ).encode("utf-8")
+        ).hexdigest()
+
+        payload = {
+            "provenance": "server_executed",
+            "command": argv,
+            "cwd": cwd,
+            "verdict": verdict_obj.verdict,
+            "reasons": verdict_obj.reasons,
+            "evidence": verdict_obj.evidence,
+            "command_sha256": verdict_obj.input_sha256,
+            "execution_sha256": output_digest,
+        }
+
+        submitted = self.submit_witness(
+            WitnessSubmitInput(
+                goal_id=goal_id,
+                obligation_id=obligation_id,
+                branch_id=branch_id,
+                witness_kind=witness_kind,
+                verdict=verdict_obj.verdict,
+                confidence=verdict_obj.confidence,
+                confidence_basis="deterministic_compute",
+                independence_group=independence_group,
+                source_artifact_id=f"cmd:{output_digest[:16]}",
+                payload=payload,
+                code_fingerprint=fingerprint,
+                actor=actor,
+            )
+        )
+        return {
+            **submitted,
+            "provenance": "server_executed",
+            "command": argv,
+            "returncode": verdict_obj.evidence.get("returncode"),
+            "stdout_tail": verdict_obj.evidence.get("stdout_tail", ""),
+            "stderr_tail": verdict_obj.evidence.get("stderr_tail", ""),
+            "code_fingerprint": fingerprint,
+        }
+
+    def check_code_staleness(
+        self,
+        goal_id: str,
+        *,
+        actor: str = "staleness_guard",
+    ) -> dict[str, Any]:
+        """Inspect code fingerprints on verifying witnesses; downgrade discharged obligations whose watched files changed.
+
+        An obligation is downgraded (`discharged -> eligible`, `proof_status -> partial`) ONLY if
+        it has at least one fingerprinted verified witness that is now stale AND no other verified
+        witness for that obligation remains non-stale with a valid current fingerprint.
+        """
+        now = utcnow_iso()
+        stale_witness_ids: list[str] = []
+        downgraded_obligations: list[dict[str, Any]] = []
+
+        with self.store.transaction() as conn:
+            goal = conn.execute("SELECT * FROM goals WHERE goal_id = ?", (goal_id,)).fetchone()
+            if goal is None:
+                raise PLRError("GOAL_NOT_FOUND", f"Unknown goal_id: {goal_id}")
+
+            discharged_obls = conn.execute(
+                """
+                SELECT obligation_id, title, status, proof_status
+                FROM obligations
+                WHERE goal_id = ? AND status = 'discharged'
+                """,
+                (goal_id,),
+            ).fetchall()
+
+            for obl in discharged_obls:
+                oid = obl["obligation_id"]
+                wits = conn.execute(
+                    """
+                    SELECT witness_id, code_fingerprint_json, created_at
+                    FROM witnesses
+                    WHERE obligation_id = ? AND verdict = 'verified'
+                    ORDER BY created_at DESC
+                    """,
+                    (oid,),
+                ).fetchall()
+                fingerprinted = [w for w in wits if w["code_fingerprint_json"]]
+                if not fingerprinted:
+                    continue
+
+                obl_stale_reasons: list[str] = []
+                obl_stale_wits: list[str] = []
+                has_fresh_fingerprinted = False
+                for w in fingerprinted:
+                    try:
+                        fp = json.loads(w["code_fingerprint_json"])
+                    except (ValueError, TypeError):
+                        continue
+                    check = evaluate_fingerprint_staleness(fp)
+                    if check["stale"]:
+                        obl_stale_wits.append(w["witness_id"])
+                        stale_witness_ids.append(w["witness_id"])
+                        obl_stale_reasons.extend(check["reasons"])
+                    else:
+                        has_fresh_fingerprinted = True
+
+                if obl_stale_wits and not has_fresh_fingerprinted:
+                    unique_reasons = sorted(set(obl_stale_reasons))
+                    conn.execute(
+                        """
+                        UPDATE obligations
+                        SET status = 'eligible',
+                            proof_status = 'partial',
+                            confidence = MIN(confidence, 0.4),
+                            updated_at = ?
+                        WHERE obligation_id = ?
+                        """,
+                        (now, oid),
+                    )
+                    item = {
+                        "obligation_id": oid,
+                        "title": obl["title"],
+                        "stale_witness_ids": obl_stale_wits,
+                        "reasons": unique_reasons,
+                    }
+                    downgraded_obligations.append(item)
+                    self.store.append_event(
+                        conn,
+                        project_id=goal["project_id"],
+                        thread_id=goal["thread_id"],
+                        goal_id=goal_id,
+                        event_type="witness_stale_code_changed",
+                        actor=actor,
+                        payload=item,
+                    )
+
+        return {
+            "goal_id": goal_id,
+            "stale_witness_count": len(stale_witness_ids),
+            "stale_witness_ids": stale_witness_ids,
+            "downgraded_obligations": downgraded_obligations,
+        }
+
+    # ------------------------------------------------------------------
     # Obligation-Local Repair (invalidates target + dependents ONLY)
     # ------------------------------------------------------------------
 
@@ -1227,6 +1404,7 @@ class PLREngine:
         next_observable_result: str = "",
         actor: str = "agent",
     ) -> dict[str, Any]:
+        staleness_report = self.check_code_staleness(goal_id, actor=actor)
         state = self.get_goal_state(goal_id)
         decision = evaluate_publish_gate(
             state,
@@ -1235,6 +1413,8 @@ class PLREngine:
             next_intervention=next_intervention,
             next_observable_result=next_observable_result,
         )
+        if staleness_report["downgraded_obligations"]:
+            decision["stale_obligations_downgraded"] = staleness_report["downgraded_obligations"]
         now = utcnow_iso()
         goal_status = "closed" if decision["outcome"] in ("verified_conclusion", "derived_contradiction", "no_path") else "paused"
         with self.store.transaction() as conn:
