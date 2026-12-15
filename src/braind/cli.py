@@ -134,6 +134,26 @@ def dream(
     typer.echo(json.dumps(res, indent=2, sort_keys=True))
 
 
+@app.command("install-skills")
+def install_skills(
+    target: Optional[Path] = typer.Option(
+        None,
+        "--target",
+        help="Destination skills directory (defaults to ~/.agents/skills/lattice-brain).",
+    ),
+) -> None:
+    """Install the interactive `/lattice-brain` workflow skill for T3 Code, Codex, Grok, Cursor, and Claude."""
+    src_skill = Path(__file__).resolve().parents[2] / "skills" / "lattice-brain" / "SKILL.md"
+    if not src_skill.exists():
+        typer.echo(f"Bundled skill not found at {src_skill}", err=True)
+        raise typer.Exit(code=1)
+    dest_dir = (target or (Path.home() / ".agents" / "skills" / "lattice-brain")).expanduser().resolve()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_file = dest_dir / "SKILL.md"
+    shutil.copyfile(src_skill, dest_file)
+    typer.echo(f"Installed /lattice-brain skill to {dest_file}")
+
+
 @app.command("serve-events")
 def serve_events(
     host: str = typer.Option("127.0.0.1", help="Bind host (loopback default)."),

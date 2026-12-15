@@ -58,7 +58,7 @@ class BrainRuntime:
                 dict(r)
                 for r in conn.execute(
                     """
-                    SELECT goal_id, title, goal_text, binding_constraint, minimal_floor, cheapest_kill_test
+                    SELECT goal_id, thread_id, title, goal_text, binding_constraint, minimal_floor, cheapest_kill_test
                     FROM goals
                     WHERE project_id = ? AND thread_id = ? AND status = 'active'
                     ORDER BY updated_at DESC LIMIT 3
@@ -66,6 +66,21 @@ class BrainRuntime:
                     (project_id, thread_id),
                 ).fetchall()
             ]
+            # Cross-thread takeover fallback: if a new thread/provider takes over a project,
+            # automatically surface the project's active goals without requiring manual IDs.
+            if not active_goals:
+                active_goals = [
+                    dict(r)
+                    for r in conn.execute(
+                        """
+                        SELECT goal_id, thread_id, title, goal_text, binding_constraint, minimal_floor, cheapest_kill_test
+                        FROM goals
+                        WHERE project_id = ? AND status = 'active'
+                        ORDER BY updated_at DESC LIMIT 3
+                        """,
+                        (project_id,),
+                    ).fetchall()
+                ]
             hard_walls = [
                 dict(r)
                 for r in conn.execute(
@@ -110,7 +125,7 @@ class BrainRuntime:
             floor_lines.append("## Active Goals")
             for g in active_goals:
                 floor_lines.append(
-                    f"- [{g['goal_id']}] {g['title']} (constraint={g['binding_constraint']}, kill_test={g['cheapest_kill_test']})"
+                    f"- [{g['goal_id']}] (thread={g['thread_id']}) {g['title']} (constraint={g['binding_constraint']}, kill_test={g['cheapest_kill_test']})"
                 )
         if hard_walls:
             floor_lines.append("## HARD NML WALLS (MUST NOT VIOLATE)")

@@ -185,3 +185,63 @@ def test_local_http_and_sse_telemetry_and_cli(tmp_path):
     r_doc = runner.invoke(cli_app, ["doctor", "--config", str(home_dir / "config.yaml")], env={"LATTICE_BRAIN_DB": str(home_dir / "brain.db")})
     assert r_doc.exit_code == 0
     assert json.loads(r_doc.stdout)["ok"] is True
+
+    # `install-skills` copies bundled `/lattice-brain` workflow skill cleanly
+    skill_target = tmp_path / "skills" / "lattice-brain"
+    r_skill = runner.invoke(cli_app, ["install-skills", "--target", str(skill_target)])
+    assert r_skill.exit_code == 0
+    assert (skill_target / "SKILL.md").exists()
+    assert "/lattice-brain takeover" in (skill_target / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_cross_thread_zero_id_takeover(tmp_path):
+    """Agent B opening a brand-new thread recovers Agent A's active goal automatically via project_id."""
+    rt = BrainRuntime.for_paths(tmp_path / "b.db", tmp_path / "ws")
+    mcp = create_mcp_server(rt)
+
+    compiled = _call_tool(
+        mcp,
+        "plr_goal_compile",
+        {
+            "project_id": "lease-bench",
+            "thread_id": "model-a-thread-1",
+            "title": "Crash-safe SQLite lease queue",
+            "goal_text": "Implement atomic lease claim with fencing tokens",
+            "binding_constraint": "engineering_representation",
+            "minimal_floor": "Atomic UPDATE RETURNING claim",
+            "cheapest_kill_test": "8-thread claim yields 0 double-claims",
+            "obligations": [
+                {
+                    "ref": "o_claim",
+                    "title": "Atomic claim and fencing token",
+                    "satisfaction": {
+                        "mode": "evidence",
+                        "evidence": {"witness_kind": "deterministic_test", "min_confidence": 0.8},
+                        "description": "pytest passes",
+                    },
+                    "falsification_condition": "double claim under concurrency",
+                }
+            ],
+            "nml_walls": [
+                {"severity": "hard", "statement": "Never use SELECT then UPDATE for claim", "match_tokens": ["SELECT then UPDATE"]}
+            ],
+        },
+    )
+    gid = compiled["goal_id"]
+
+    # Agent B starts in a completely DIFFERENT thread_id ("new-t3-thread-99") without knowing gid or old thread_id!
+    pack = _call_tool(
+        mcp,
+        "brain_context_pack",
+        {
+            "project_id": "lease-bench",
+            "thread_id": "new-t3-thread-99",
+            "query": "takeover open obligations",
+        },
+    )
+    assert gid in pack["active_goal_ids"]
+    assert pack["hard_nml_count"] == 1
+    assert pack["open_obligation_count"] == 1
+    assert "model-a-thread-1" in pack["text"]
+    assert "Never use SELECT then UPDATE" in pack["text"]
+
