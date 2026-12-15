@@ -1,0 +1,6 @@
+# System Weak Points Identified & Mitigated
+
+1. **Temporal Evidence Decay (`GAP-A`):** Without `freshness_max_age_seconds` enforcement, a long-running desktop session could discharge an obligation using stale test output from hours earlier. **Mitigated** by strict UTC cutoff filtering in `PLREngine.submit_witness`.
+2. **Out-of-Order Obligation Execution (`GAP-B`):** When an LLM compiler declares a downstream obligation (`deploy`) before its prerequisite (`build`) with a `requires` edge, naive iteration ran downstream first. **Mitigated** by deterministic Kahn topological sort preserving insertion tie-breaks.
+3. **Provider Wire-Protocol Drift (`GAP-C`):** Untested HTTP serialization against OpenAI-compat and Anthropic-compat payloads risks silent breakage when connecting real commercial endpoints. **Mitigated** by injectable `httpx.BaseTransport` + mock-HTTP assertions covering headers, URLs, system prompt extraction, and usage accounting.
+4. **Write-Only Audit/Support Tables (`GAP-D`):** `schema_migrations`, `portal_supports`, and `memory_deletions` were populated without production query surfaces, risking silent schema/audit rot. **Mitigated** via `cli.py::doctor`, `PortalEngine.get_portal`, and `MemoryStore.list_deletion_audit`.

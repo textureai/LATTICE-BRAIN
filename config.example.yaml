@@ -1,0 +1,60 @@
+storage:
+  db_path: ~/.lattice-brain/brain.db
+  working_set_root: ~/.lattice-brain/working-set
+
+embeddings:
+  provider: local_hash   # local_hash (offline deterministic) | ollama | openai
+  model: nomic-embed-text
+  base_url: http://localhost:11434/v1
+  api_key_env: ""
+  dim: 128
+
+providers:
+  claude:
+    family: anthropic
+    api_format: anthropic
+    base_url: https://api.anthropic.com
+    api_key_env: ANTHROPIC_API_KEY
+    default_model: claude-sonnet-4-6
+  openai:
+    family: openai
+    api_format: openai
+    base_url: https://api.openai.com/v1
+    api_key_env: OPENAI_API_KEY
+    default_model: gpt-5.4
+  grok:
+    family: xai
+    api_format: openai
+    base_url: https://api.x.ai/v1
+    api_key_env: XAI_API_KEY
+    default_model: grok-4
+  local_ollama:
+    family: local
+    api_format: openai
+    base_url: http://localhost:11434/v1
+    api_key_env: OLLAMA_API_KEY
+    default_model: qwen3-coder:32b
+  # Optional: any external OpenAI-compatible server (including a personal lab gateway)
+  # custom_lab_api:
+  #   family: local
+  #   api_format: openai
+  #   base_url: http://10.0.0.60:8000/v1
+  #   api_key_env: CUSTOM_LAB_API_KEY
+  #   default_model: auto
+
+boss:
+  require_cross_family_critic: true
+  max_repairs_per_obligation: 2
+  roles:
+    planner:
+      provider: claude
+      model: claude-opus-4-6
+    worker:
+      provider: claude
+      model: claude-sonnet-4-6
+    critic:
+      provider: openai
+      model: gpt-5.4
+    triage:
+      provider: local_ollama
+      model: qwen3-coder:32b

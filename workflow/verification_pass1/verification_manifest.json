@@ -1,0 +1,30 @@
+{
+  "feature": "lattice_brain_v1",
+  "pass": 1,
+  "timestamp": "2026-12-15T10:55:00Z",
+  "pre_repair_status": "conditional_pass",
+  "post_pass3_status": "pass",
+  "test_counts": {
+    "baseline_pass1": 30,
+    "adversarial_pass2": 7,
+    "provider_http_pass3": 1,
+    "total_passed": 38,
+    "total_failed": 0
+  },
+  "conformance_sweep": {
+    "python_files": 30,
+    "total_loc": 6710,
+    "sqlite_tables_total": 16,
+    "sqlite_tables_read_and_written": 16,
+    "canonical_enum_columns_guarded": 28,
+    "silent_excepts": 0,
+    "claim_truth_findings": 0,
+    "capabilities_truthfulness_gate": "pass"
+  },
+  "gaps_found_and_closed": [
+    "GAP-A",
+    "GAP-B",
+    "GAP-C",
+    "GAP-D"
+  ]
+}

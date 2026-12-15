@@ -1,0 +1,96 @@
+{
+  "product": "LATTICE-BRAIN",
+  "version": "0.1.0",
+  "schema_version": "1.0.0",
+  "updated_at": "2026-12-15",
+  "subsystems": [
+    {
+      "id": "canonical_contracts_and_sqlite",
+      "status": "implemented",
+      "completeness_percent": 100,
+      "owner_module": "braind.db.schema",
+      "test_file": "tests/test_vocabulary_sync.py",
+      "description": "Single-source constants.py generating all 28 SQLite CHECK constraints and WAL 10-table schema."
+    },
+    {
+      "id": "plr_obligations_and_branching",
+      "status": "implemented",
+      "completeness_percent": 100,
+      "owner_module": "braind.plr.engine",
+      "test_file": "tests/test_plr_obligations.py",
+      "description": "Obligation DAG compiler, zero-eval SatisfactionSpec, Hard NML pre-filter (wall not penalty), 20-op S_b branching, dominance pruning, LFL retention, Proof Ladder, 0.50 cap, 0.80 Publish Gate, deterministic override, obligation-local repair."
+    },
+    {
+      "id": "coherence_anchor_and_compaction",
+      "status": "implemented",
+      "completeness_percent": 100,
+      "owner_module": "braind.plr.coherence_anchor",
+      "test_file": "tests/test_coherence_anchor.py",
+      "description": "Boring Sentence Seed, fixed real Parity Gate (Form<=Inf), 4 Frozen Coherence Tests, geodesic propagation + LFL demotion, Form->Diag->Inv->Inf compaction protecting goal + hard NML floor."
+    },
+    {
+      "id": "claim_truth_and_deterministic_verifier",
+      "status": "implemented",
+      "completeness_percent": 100,
+      "owner_module": "braind.verifiers.claim_truth",
+      "test_file": "tests/test_closure_and_truth.py",
+      "description": "AST Claim-Truth verifier (VACUOUS_SUCCESS_ON_EXCEPTION, WRITE_CLAIM_WITHOUT_ROWCOUNT) + fail-closed tri-state deterministic check runner."
+    },
+    {
+      "id": "portals_engine",
+      "status": "implemented",
+      "completeness_percent": 100,
+      "owner_module": "braind.portals.engine",
+      "test_file": "tests/test_portals.py",
+      "description": "Pure-NumPy SVD fiber geometry (delta, I_RE), bipartite anti-echo-chamber n_ind, golden-ratio H(n), incidence verification, 4 Coherence Tests, Parity Gate, claim-dependency transport, revision-hash staleness & contradiction demotion."
+    },
+    {
+      "id": "scoped_memory_and_working_set",
+      "status": "implemented",
+      "completeness_percent": 100,
+      "owner_module": "braind.memory.store",
+      "test_file": "tests/test_memory_scopes.py",
+      "description": "Markdown Working Set + §7 natural-use forbidden phrases, strict global/user/project/thread scopes, verbatim bookmarks, 30-day forget/restore/purge tombstones, FTS5 + cosine hybrid recall."
+    },
+    {
+      "id": "bitemporal_kg_and_idle_dreaming",
+      "status": "implemented",
+      "completeness_percent": 100,
+      "owner_module": "braind.memory.kg",
+      "test_file": "tests/test_kg_and_dreaming.py",
+      "description": "Verbatim sha256 span-grounded bi-temporal KG with contradiction detection and bounded traversal + read-only proposal-only Idle Dreaming-Lite."
+    },
+    {
+      "id": "boss_lite_controller_and_providers",
+      "status": "implemented",
+      "completeness_percent": 100,
+      "owner_module": "braind.boss.controller",
+      "test_file": "tests/test_boss_controller.py",
+      "description": "In-process BOSS-Lite controller (WORKER->VERIFIER->CRITIC), Task Envelope (NML+LFL+memory), cross-family critic enforcement, obligation-local repair, S-Head crisis veto, OpenAI & Anthropic HTTP adapters."
+    },
+    {
+      "id": "mcp_sidecar_and_local_telemetry",
+      "status": "implemented",
+      "completeness_percent": 100,
+      "owner_module": "braind.mcp_server.server",
+      "test_file": "tests/test_mcp_e2e.py",
+      "description": "Official MCP server (17 tools + 3 brain:// resources, stdio & Streamable HTTP), CLI (init/mcp/status/doctor/dream/serve-events), local HTTP/SSE telemetry."
+    },
+    {
+      "id": "openharness_acp_bridge",
+      "status": "specified",
+      "completeness_percent": 0,
+      "owner_module": null,
+      "test_file": null,
+      "description": "Phase 2: ACP JSON-RPC provider adapter wrapping OpenHarness QueryEngine over BossController.WorkerRunner."
+    },
+    {
+      "id": "t3_desktop_brain_rail_ui",
+      "status": "specified",
+      "completeness_percent": 0,
+      "owner_module": null,
+      "test_file": null,
+      "description": "Phase 4: Electron DesktopBackendManager supervision + 4-tab React Brain Rail panel in T3 Code."
+    }
+  ]
+}

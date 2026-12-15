@@ -1,0 +1,11 @@
+# Cross-Feature Interaction Test Plan
+
+| Interaction ID | Subsystems Exercised | Verification Scenario | Test Location | Result |
+|---|---|---|---|---|
+| `CF-01` | MCP Sidecar ↔ PLR ↔ Portals ↔ Memory ↔ Provider Switch | Client A compiles goal, creates confirmed portal, remembers scoped decision; Client B (different model family) resumes mid-thread via `brain_context_pack`, transports claim, submits witness, closes goal (`verified_conclusion`) | `tests/test_mcp_e2e.py::test_mcp_full_lifecycle_and_mid_thread_provider_switch` | PASS |
+| `CF-02` | BOSS-Lite ↔ Hard NML ↔ Claim-Truth Verifier ↔ LFL ↔ Cross-Family Critic ↔ Publish Gate | Worker fails Claim-Truth on attempt 1 → LFL dead end fed into attempt 2 `TaskEnvelope` → passes deterministic verifier + cross-family critic → verified closure | `tests/test_boss_controller.py::test_boss_pipeline_catches_claim_truth_defect_repairs_and_passes_cross_critic` | PASS |
+| `CF-03` | Obligation DAG Edges ↔ BOSS-Lite Execution Order | `deploy requires build` declared out-of-order; BOSS executes `build` strictly before `deploy` | `tests/test_adversarial_stress.py::test_stress_boss_dag_topological_execution_order` | PASS (after `GAP-B` fix) |
+| `CF-04` | Portal Structural Revision Hash ↔ Transport Gate ↔ Contradiction Demotion | Editing endpoint scope flips portal to `stale` and blocks `portal_transport`; `portal_demote` severs permanently | `tests/test_portals.py::test_portal_svd_strong_tier_transport_staleness_and_contradiction` | PASS |
+| `CF-05` | Memory Forget/Restore/Purge ↔ Hybrid Recall ↔ Deletion Audit Table | Forgotten item vanishes from recall immediately, reappears on restore within 30 days, blocks restore after 30 days, purges cleanly with full `memory_deletions` audit trail | `tests/test_memory_scopes.py` + `tests/test_adversarial_stress.py` | PASS |
+| `CF-06` | Bi-Temporal KG ↔ Span-Grounded `sha256` ↔ Idle Dreaming-Lite | Ungrounded KG edges rejected (`EVIDENCE_SPAN_MISMATCH`); dreaming produces `pending` proposals only, never auto-mutating active memory or KG | `tests/test_kg_and_dreaming.py` | PASS |
+| `CF-07` | SQLite WAL Store ↔ Concurrent Multi-Thread Writers ↔ Append-Only `run_events` | 8 concurrent threads writing memory + events simultaneously with zero `OperationalError` / lock loss | `tests/test_adversarial_stress.py::test_stress_concurrent_sqlite_wal_writes` | PASS |
