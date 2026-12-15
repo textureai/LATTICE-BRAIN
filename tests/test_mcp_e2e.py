@@ -28,18 +28,20 @@ def test_mcp_full_lifecycle_and_mid_thread_provider_switch(tmp_path):
     rt = BrainRuntime.for_paths(tmp_path / "b.db", tmp_path / "ws")
     mcp = create_mcp_server(rt)
 
-    # Verify all 17 tools are registered
+    # Verify all 19 tools are registered
     tools = asyncio.run(mcp.list_tools())
     tool_names = {t.name for t in tools}
     expected_tools = {
         "brain_context_pack",
         "plr_goal_compile",
+        "plr_obligation_refine",
         "plr_nml_add",
         "plr_branch_step",
         "plr_witness_submit",
         "plr_repair_obligation",
         "plr_goal_close",
         "plr_coherence_reset",
+        "plr_render_tree",
         "portal_check",
         "portal_transport",
         "memory_recall",
@@ -244,4 +246,49 @@ def test_cross_thread_zero_id_takeover(tmp_path):
     assert pack["open_obligation_count"] == 1
     assert "model-a-thread-1" in pack["text"]
     assert "Never use SELECT then UPDATE" in pack["text"]
+
+    # Agent B refines the open obligation mid-flight via MCP `plr_obligation_refine` and checkpoints with custom `next_intervention`
+    refined = _call_tool(
+        mcp,
+        "plr_obligation_refine",
+        {
+            "goal_id": gid,
+            "parent_obligation_id": compiled["obligations"]["o_claim"],
+            "reason": "Isolate fencing token monotonicity separately from claim atomicity",
+            "obligations": [
+                {
+                    "ref": "o_fence_mono",
+                    "title": "Fencing token increments strictly on every takeover",
+                    "satisfaction": {
+                        "mode": "evidence",
+                        "evidence": {"witness_kind": "deterministic_test", "min_confidence": 0.8},
+                        "description": "monotonicity test passes",
+                    },
+                    "falsification_condition": "stale fence accepted",
+                }
+            ],
+        },
+    )
+    assert "o_fence_mono" in refined["obligations"]
+    assert refined["goal_revision"] == 2
+
+    chk = _call_tool(
+        mcp,
+        "plr_goal_close",
+        {
+            "goal_id": gid,
+            "next_intervention": "Run 16-thread fencing takeover stress harness on o_fence_mono",
+            "next_observable_result": "Zero stale-fence renewals across 1000 rounds",
+        },
+    )
+    assert chk["outcome"] == "honest_incomplete_checkpoint"
+    assert chk["next_intervention"]["intervention"] == "Run 16-thread fencing takeover stress harness on o_fence_mono"
+
+    pack_c = _call_tool(
+        mcp,
+        "brain_context_pack",
+        {"project_id": "lease-bench", "thread_id": "model-c-thread-100", "query": "fencing"},
+    )
+    assert gid in pack_c["active_goal_ids"]
+    assert "Run 16-thread fencing takeover stress harness on o_fence_mono" in pack_c["text"]
 

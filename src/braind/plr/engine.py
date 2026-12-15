@@ -25,6 +25,7 @@ from braind.plr.models import (
     BranchStepInput,
     GoalCompileInput,
     NMLWallInput,
+    ObligationRefineInput,
     SatisfactionSpec,
     WitnessSubmitInput,
 )
@@ -158,8 +159,8 @@ class PLREngine:
                     INSERT INTO obligations(
                         obligation_id, goal_id, kind, title, satisfaction_spec_json,
                         falsification_condition, criticality, status, proof_status,
-                        confidence, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'eligible', 'unverified', 0.0, ?, ?)
+                        confidence, rationale, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'eligible', 'unverified', 0.0, ?, ?, ?)
                     """,
                     (
                         oid,
@@ -169,6 +170,7 @@ class PLREngine:
                         o.satisfaction.model_dump_json(),
                         o.falsification_condition,
                         o.criticality,
+                        o.rationale,
                         now,
                         now,
                     ),
@@ -245,6 +247,187 @@ class PLREngine:
             "nml_wall_ids": wall_ids,
             "cheapest_kill_test": inp.cheapest_kill_test,
             "minimal_floor": inp.minimal_floor,
+        }
+
+    def refine_obligation(self, inp: ObligationRefineInput) -> dict[str, Any]:
+        """Decompose an open obligation into concrete child sub-obligations mid-flight.
+
+        - Adds `child --refines--> parent` edges (consistent with `repair_obligation` dependency traversal).
+        - Validates acyclicity across the entire combined obligation DAG before committing.
+        - If `supersede_parent=True`, requires at least one mandatory child obligation and marks the parent `superseded`.
+        - Reactivates a `paused` goal to `active` and increments `goals.revision`.
+        """
+        if not inp.obligations:
+            raise PLRError("EMPTY_OBLIGATION_GRAPH", "Cannot refine an obligation with zero sub-obligations")
+
+        refs = [o.ref for o in inp.obligations]
+        if len(set(refs)) != len(refs):
+            raise PLRError("DUPLICATE_OBLIGATION_REF", "Sub-obligation refs must be unique within a refinement")
+
+        now = utcnow_iso()
+        ref_to_id: dict[str, str] = {o.ref: new_id("obl") for o in inp.obligations}
+        wall_ids: list[str] = []
+
+        with self.store.transaction() as conn:
+            goal = conn.execute("SELECT * FROM goals WHERE goal_id = ?", (inp.goal_id,)).fetchone()
+            if goal is None:
+                raise PLRError("GOAL_NOT_FOUND", f"Unknown goal_id: {inp.goal_id}")
+            if goal["status"] == "closed":
+                raise PLRError("GOAL_CLOSED", f"Cannot refine obligations on closed goal {inp.goal_id}")
+
+            parent = conn.execute(
+                "SELECT * FROM obligations WHERE obligation_id = ? AND goal_id = ?",
+                (inp.parent_obligation_id, inp.goal_id),
+            ).fetchone()
+            if parent is None:
+                raise PLRError("OBLIGATION_NOT_FOUND", f"Unknown parent obligation {inp.parent_obligation_id}")
+
+            if inp.supersede_parent:
+                if parent["status"] in ("discharged", "superseded"):
+                    raise PLRError(
+                        "INVALID_SUPERSEDE",
+                        f"Cannot supersede obligation in status {parent['status']!r}",
+                    )
+                has_mandatory_child = any(
+                    o.kind != "negative" and o.criticality != "advisory" for o in inp.obligations
+                )
+                if not has_mandatory_child:
+                    raise PLRError(
+                        "MANDATORY_CHILD_REQUIRED",
+                        "supersede_parent=True requires at least one mandatory (non-negative, non-advisory) child obligation",
+                    )
+
+            existing_ids = {
+                r["obligation_id"]
+                for r in conn.execute(
+                    "SELECT obligation_id FROM obligations WHERE goal_id = ?",
+                    (inp.goal_id,),
+                ).fetchall()
+            }
+            existing_edges = [
+                (r["from_id"], r["to_id"])
+                for r in conn.execute(
+                    """
+                    SELECT from_id, to_id FROM obligation_edges
+                    WHERE from_id IN (SELECT obligation_id FROM obligations WHERE goal_id = ?)
+                    """,
+                    (inp.goal_id,),
+                ).fetchall()
+            ]
+
+            all_nodes = existing_ids | set(ref_to_id.values())
+            new_edge_rows: list[tuple[str, str, str]] = []
+            for o in inp.obligations:
+                new_edge_rows.append((ref_to_id[o.ref], inp.parent_obligation_id, "refines"))
+
+            for e in inp.edges:
+                src = ref_to_id.get(e.from_ref, e.from_ref)
+                dst = ref_to_id.get(e.to_ref, e.to_ref)
+                if src not in all_nodes or dst not in all_nodes:
+                    raise PLRError(
+                        "UNKNOWN_EDGE_REF",
+                        f"Refinement edge ({e.from_ref!r} -> {e.to_ref!r}) references unknown obligation",
+                    )
+                if src == dst:
+                    raise PLRError("SELF_EDGE", "Self-edges are forbidden in the Obligation Graph")
+                new_edge_rows.append((src, dst, e.edge_kind))
+
+            _check_dag_acyclic(all_nodes, existing_edges + [(a, b) for a, b, _ in new_edge_rows])
+
+            for o in inp.obligations:
+                oid = ref_to_id[o.ref]
+                conn.execute(
+                    """
+                    INSERT INTO obligations(
+                        obligation_id, goal_id, kind, title, satisfaction_spec_json,
+                        falsification_condition, criticality, status, proof_status,
+                        confidence, rationale, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'eligible', 'unverified', 0.0, ?, ?, ?)
+                    """,
+                    (
+                        oid,
+                        inp.goal_id,
+                        o.kind,
+                        o.title,
+                        o.satisfaction.model_dump_json(),
+                        o.falsification_condition,
+                        o.criticality,
+                        o.rationale or inp.reason,
+                        now,
+                        now,
+                    ),
+                )
+                if o.kind == "negative":
+                    wid = new_id("nml")
+                    wall_ids.append(wid)
+                    conn.execute(
+                        """
+                        INSERT INTO nml_walls(
+                            wall_id, goal_id, project_id, severity, statement,
+                            match_tokens_json, provenance, active, created_at
+                        ) VALUES (?, ?, ?, 'hard', ?, ?, ?, 1, ?)
+                        """,
+                        (
+                            wid,
+                            inp.goal_id,
+                            goal["project_id"],
+                            o.title,
+                            json.dumps(sorted(_extract_tokens(o.title))),
+                            f"negative_obligation:{oid}",
+                            now,
+                        ),
+                    )
+
+            for src, dst, kind in new_edge_rows:
+                conn.execute(
+                    "INSERT OR IGNORE INTO obligation_edges(from_id, to_id, edge_kind) VALUES (?, ?, ?)",
+                    (src, dst, kind),
+                )
+
+            parent_status = parent["status"]
+            if inp.supersede_parent:
+                parent_status = "superseded"
+                conn.execute(
+                    "UPDATE obligations SET status = 'superseded', updated_at = ? WHERE obligation_id = ?",
+                    (now, inp.parent_obligation_id),
+                )
+
+            new_revision = int(goal["revision"]) + 1
+            conn.execute(
+                """
+                UPDATE goals
+                SET status = CASE WHEN status = 'paused' THEN 'active' ELSE status END,
+                    revision = ?, updated_at = ?
+                WHERE goal_id = ?
+                """,
+                (new_revision, now, inp.goal_id),
+            )
+
+            self.store.append_event(
+                conn,
+                project_id=goal["project_id"],
+                thread_id=goal["thread_id"],
+                goal_id=inp.goal_id,
+                event_type="goal_compiled",
+                actor=inp.actor,
+                payload={
+                    "action": "obligation_refined",
+                    "parent_obligation_id": inp.parent_obligation_id,
+                    "parent_status": parent_status,
+                    "added_obligations": ref_to_id,
+                    "nml_wall_ids": wall_ids,
+                    "goal_revision": new_revision,
+                    "reason": inp.reason,
+                },
+            )
+
+        return {
+            "goal_id": inp.goal_id,
+            "parent_obligation_id": inp.parent_obligation_id,
+            "parent_status": parent_status,
+            "obligations": ref_to_id,
+            "nml_wall_ids": wall_ids,
+            "goal_revision": new_revision,
         }
 
     def add_nml_wall(
@@ -333,6 +516,11 @@ class PLREngine:
             goal = conn.execute("SELECT * FROM goals WHERE goal_id = ?", (inp.goal_id,)).fetchone()
             if goal is None:
                 raise PLRError("GOAL_NOT_FOUND", f"Unknown goal_id: {inp.goal_id}")
+            if goal["status"] == "paused":
+                conn.execute(
+                    "UPDATE goals SET status = 'active', updated_at = ? WHERE goal_id = ? AND status = 'paused'",
+                    (now, inp.goal_id),
+                )
 
             # 1. Safeguard caps: parent depth & fork limits
             depth = 0
@@ -398,8 +586,8 @@ class PLREngine:
                         branch_id, goal_id, obligation_id, parent_branch_id,
                         manifold, operator, hypothesis, structural_signature,
                         depth, child_fork_count, score_components_json, score_sb,
-                        proof_status, dead_end_reason, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, 'lfl', ?, ?, ?, ?, 0, ?, ?, 'contradicted', ?, ?, ?)
+                        proof_status, dead_end_reason, rationale, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, 'lfl', ?, ?, ?, ?, 0, ?, ?, 'contradicted', ?, ?, ?, ?)
                     """,
                     (
                         branch_id,
@@ -413,6 +601,7 @@ class PLREngine:
                         inp.scores.model_dump_json(),
                         score_sb,
                         reason,
+                        inp.rationale,
                         now,
                         now,
                     ),
@@ -424,7 +613,7 @@ class PLREngine:
                     goal_id=inp.goal_id,
                     event_type="branch_rejected_nml",
                     actor=inp.actor,
-                    payload={"branch_id": branch_id, "hard_walls": hard_hits, "operator": inp.operator},
+                    payload={"branch_id": branch_id, "hard_walls": hard_hits, "operator": inp.operator, "rationale": inp.rationale},
                 )
                 pml_remaining = conn.execute(
                     "SELECT COUNT(*) AS c FROM branches WHERE goal_id = ? AND manifold = 'pml'",
@@ -447,8 +636,8 @@ class PLREngine:
                         branch_id, goal_id, obligation_id, parent_branch_id,
                         manifold, operator, hypothesis, structural_signature,
                         depth, child_fork_count, score_components_json, score_sb,
-                        proof_status, dead_end_reason, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, 'lfl', ?, ?, ?, ?, 0, ?, ?, 'failed', ?, ?, ?)
+                        proof_status, dead_end_reason, rationale, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, 'lfl', ?, ?, ?, ?, 0, ?, ?, 'failed', ?, ?, ?, ?)
                     """,
                     (
                         branch_id,
@@ -462,6 +651,7 @@ class PLREngine:
                         inp.scores.model_dump_json(),
                         score_sb,
                         inp.dead_end_reason or "explicit_dead_end",
+                        inp.rationale,
                         now,
                         now,
                     ),
@@ -473,7 +663,7 @@ class PLREngine:
                     goal_id=inp.goal_id,
                     event_type="branch_demoted_lfl",
                     actor=inp.actor,
-                    payload={"branch_id": branch_id, "reason": inp.dead_end_reason or "explicit_dead_end"},
+                    payload={"branch_id": branch_id, "reason": inp.dead_end_reason or "explicit_dead_end", "rationale": inp.rationale},
                 )
                 return {
                     "accepted": True,
@@ -520,8 +710,8 @@ class PLREngine:
                     branch_id, goal_id, obligation_id, parent_branch_id,
                     manifold, operator, hypothesis, structural_signature,
                     depth, child_fork_count, score_components_json, score_sb,
-                    proof_status, dominated_by, dead_end_reason, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
+                    proof_status, dominated_by, dead_end_reason, rationale, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     branch_id,
@@ -538,6 +728,7 @@ class PLREngine:
                     proof_status,
                     dominated_by,
                     f"dominated_by:{dominated_by}" if dominated_by else None,
+                    inp.rationale,
                     now,
                     now,
                 ),
@@ -578,6 +769,7 @@ class PLREngine:
                     "score_sb": score_sb,
                     "dominated_by": dominated_by,
                     "pruned_peers": pruned_peers,
+                    "rationale": inp.rationale,
                 },
             )
 
@@ -625,6 +817,11 @@ class PLREngine:
             ).fetchone()
             if obl is None:
                 raise PLRError("OBLIGATION_NOT_FOUND", f"Unknown obligation {inp.obligation_id}")
+            if goal["status"] == "paused":
+                conn.execute(
+                    "UPDATE goals SET status = 'active', updated_at = ? WHERE goal_id = ? AND status = 'paused'",
+                    (now, inp.goal_id),
+                )
 
             conn.execute(
                 """
@@ -878,6 +1075,11 @@ class PLREngine:
             ).fetchone()
             if target is None:
                 raise PLRError("OBLIGATION_NOT_FOUND", f"Unknown obligation {obligation_id}")
+            if goal["status"] == "paused":
+                conn.execute(
+                    "UPDATE goals SET status = 'active', updated_at = ? WHERE goal_id = ? AND status = 'paused'",
+                    (now, goal_id),
+                )
 
             edges = conn.execute(
                 """
@@ -1021,6 +1223,8 @@ class PLREngine:
         *,
         scope_statement: str = "",
         what_breaks_it: str = "",
+        next_intervention: str = "",
+        next_observable_result: str = "",
         actor: str = "agent",
     ) -> dict[str, Any]:
         state = self.get_goal_state(goal_id)
@@ -1028,6 +1232,8 @@ class PLREngine:
             state,
             scope_statement=scope_statement,
             what_breaks_it=what_breaks_it,
+            next_intervention=next_intervention,
+            next_observable_result=next_observable_result,
         )
         now = utcnow_iso()
         goal_status = "closed" if decision["outcome"] in ("verified_conclusion", "derived_contradiction", "no_path") else "paused"

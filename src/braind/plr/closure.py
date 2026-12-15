@@ -13,6 +13,8 @@ def evaluate_publish_gate(
     *,
     scope_statement: str = "",
     what_breaks_it: str = "",
+    next_intervention: str = "",
+    next_observable_result: str = "",
 ) -> dict[str, Any]:
     """Evaluate a goal strictly into one of four honest terminal outcomes.
 
@@ -30,7 +32,13 @@ def evaluate_publish_gate(
     witnesses = goal_state["witnesses"]
     threshold = float(goal["publish_threshold"])
 
-    mandatory = [o for o in obligations if o["kind"] != "negative" and o["criticality"] != "advisory"]
+    mandatory = [
+        o
+        for o in obligations
+        if o["kind"] != "negative"
+        and o["criticality"] != "advisory"
+        and o["status"] not in ("superseded", "waived")
+    ]
     contradicted = [o for o in mandatory if o["status"] == "contradicted"]
 
     # 1. DERIVED CONTRADICTION
@@ -136,12 +144,18 @@ def evaluate_publish_gate(
         next_intervention=InterventionProtocol(
             starting_condition=verified_starting,
             intervention=(
-                f"Produce verified evidence for obligation '{first_missing['title']}'"
-                if first_missing
-                else goal["cheapest_kill_test"]
+                next_intervention.strip()
+                if next_intervention.strip()
+                else (
+                    f"Produce verified evidence for obligation '{first_missing['title']}'"
+                    if first_missing
+                    else goal["cheapest_kill_test"]
+                )
             ),
             observable_result=(
-                f"Non-vacuous verified witness raising confidence >= {threshold:.2f}"
+                next_observable_result.strip()
+                if next_observable_result.strip()
+                else f"Non-vacuous verified witness raising confidence >= {threshold:.2f}"
             ),
             comparison_baseline=f"Minimal floor: {goal['minimal_floor']}",
             failure_condition=(

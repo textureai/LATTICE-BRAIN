@@ -16,6 +16,8 @@ from braind.constants import (
     GOAL_STATUSES,
     KG_TRUTH_STATUSES,
     MANIFOLDS,
+    MCL_ACTIONS,
+    MCL_OUTCOME_LABELS,
     MEMORY_DELETION_EVENTS,
     MEMORY_ITEM_TYPES,
     MEMORY_SCOPES,
@@ -36,7 +38,7 @@ from braind.constants import (
     WITNESS_KINDS,
 )
 
-SCHEMA_VERSION = "1.0.0"
+SCHEMA_VERSION = "1.2.0"
 
 
 def sql_check(column: str, values: tuple[str, ...], *, nullable: bool = False) -> str:
@@ -109,6 +111,7 @@ def build_ddl_statements() -> list[str]:
             proof_status TEXT NOT NULL DEFAULT 'unverified' {sql_check("proof_status", PROOF_STATUSES)},
             confidence REAL NOT NULL DEFAULT 0.0 CHECK (confidence >= 0.0 AND confidence <= 1.0),
             confidence_basis TEXT {sql_check("confidence_basis", CONFIDENCE_BASES, nullable=True)},
+            rationale TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         )
@@ -141,6 +144,7 @@ def build_ddl_statements() -> list[str]:
             proof_status TEXT NOT NULL DEFAULT 'unverified' {sql_check("proof_status", PROOF_STATUSES)},
             dominated_by TEXT REFERENCES branches(branch_id) ON DELETE SET NULL,
             dead_end_reason TEXT,
+            rationale TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         )
@@ -327,4 +331,29 @@ def build_ddl_statements() -> list[str]:
         )
         """,
         "CREATE INDEX IF NOT EXISTS idx_dream_project_status ON dream_proposals(project_id, status)",
+        # 11. MCL-Lite Meta-Control Telemetry & Policy Lattice (v1.2.0)
+        f"""
+        CREATE TABLE IF NOT EXISTS mcl_telemetry (
+            decision_id TEXT PRIMARY KEY,
+            goal_id TEXT NOT NULL REFERENCES goals(goal_id) ON DELETE CASCADE,
+            branch_id TEXT REFERENCES branches(branch_id) ON DELETE SET NULL,
+            state_signature TEXT NOT NULL,
+            chosen_action TEXT NOT NULL {sql_check("chosen_action", MCL_ACTIONS)},
+            completeness_before REAL NOT NULL CHECK (completeness_before >= 0.0 AND completeness_before <= 1.0),
+            completeness_after REAL NOT NULL CHECK (completeness_after >= 0.0 AND completeness_after <= 1.0),
+            completeness_delta REAL NOT NULL,
+            contradiction_before INTEGER NOT NULL CHECK (contradiction_before >= 0),
+            contradiction_after INTEGER NOT NULL CHECK (contradiction_after >= 0),
+            contradiction_delta INTEGER NOT NULL,
+            branch_stopped_after INTEGER NOT NULL DEFAULT 0 CHECK (branch_stopped_after IN (0, 1)),
+            promotion_succeeded INTEGER NOT NULL DEFAULT 0 CHECK (promotion_succeeded IN (0, 1)),
+            checkpoint_created INTEGER NOT NULL DEFAULT 0 CHECK (checkpoint_created IN (0, 1)),
+            replay_verified_after INTEGER NOT NULL DEFAULT 0 CHECK (replay_verified_after IN (0, 1)),
+            outcome_label TEXT NOT NULL DEFAULT 'neutral' {sql_check("outcome_label", MCL_OUTCOME_LABELS)},
+            metadata_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_mcl_sig_action ON mcl_telemetry(state_signature, chosen_action, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_mcl_goal ON mcl_telemetry(goal_id, created_at)",
     ]

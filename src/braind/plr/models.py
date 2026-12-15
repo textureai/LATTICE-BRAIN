@@ -83,6 +83,7 @@ class ObligationInput(BaseModel):
     satisfaction: SatisfactionSpec
     falsification_condition: str = Field(min_length=3)
     criticality: str = "standard"
+    rationale: str = Field(default="", max_length=2000)
 
     @field_validator("kind")
     @classmethod
@@ -160,6 +161,20 @@ class GoalCompileInput(BaseModel):
         return v
 
 
+class ObligationRefineInput(BaseModel):
+    """Decompose an open obligation mid-flight into sharper sub-obligations."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    goal_id: str = Field(min_length=1)
+    parent_obligation_id: str = Field(min_length=1)
+    obligations: list[ObligationInput] = Field(min_length=1)
+    edges: list[ObligationEdgeInput] = Field(default_factory=list)
+    supersede_parent: bool = False
+    reason: str = Field(default="", max_length=1000)
+    actor: str = "agent"
+
+
 class BranchScoreComponents(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -208,6 +223,7 @@ class BranchStepInput(BaseModel):
     parent_branch_id: str | None = None
     operator: str
     hypothesis: str = Field(min_length=3)
+    rationale: str = Field(default="", max_length=2000)
     scores: BranchScoreComponents = Field(default_factory=BranchScoreComponents)
     explicit_nml_violations: list[str] = Field(default_factory=list)
     mark_dead_end: bool = False

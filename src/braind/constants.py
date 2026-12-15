@@ -431,6 +431,33 @@ RUN_EVENT_TYPES: tuple[str, ...] = (
     "boss_role_dispatched",
     "boss_crisis_veto",
     "verifier_verdict",
+    "mcl_decision_recorded",
+    "mcl_reflection_steered",
+)
+
+# ---------------------------------------------------------------------------
+# MCL-Lite (Meta-Control Layer & Policy Lattice) vocabularies
+# ---------------------------------------------------------------------------
+
+MCL_MIN_SAMPLE: int = 8
+MCL_COLD_START_PRIOR: str = "continue_expand"
+
+MCL_ACTIONS: tuple[str, ...] = (
+    "continue_expand",
+    "stop",
+    "pivot_counterexample",
+    "retrieve_more_memory",
+    "promote",
+    "checkpoint",
+    "fork",
+    "merge",
+    "defer",
+)
+
+MCL_OUTCOME_LABELS: tuple[str, ...] = (
+    "success",
+    "neutral",
+    "failure",
 )
 
 # Registry used by schema generator and conformance tests
@@ -463,4 +490,6 @@ CANONICAL_SQL_ENUMS: dict[str, tuple[str, ...]] = {
     "dream_proposals.kind": DREAM_PROPOSAL_KINDS,
     "dream_proposals.status": DREAM_PROPOSAL_STATUSES,
     "run_events.event_type": RUN_EVENT_TYPES,
+    "mcl_telemetry.chosen_action": MCL_ACTIONS,
+    "mcl_telemetry.outcome_label": MCL_OUTCOME_LABELS,
 }

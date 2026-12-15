@@ -41,6 +41,9 @@ class TaskEnvelope:
     lfl_dead_ends: list[str]
     context_pack_text: str
     attempt: int
+    mcl_recommended_action: str = "continue_expand"
+    mcl_preferred_operators: list[str] = field(default_factory=lambda: ["FORWARD"])
+    mcl_guidance: str = ""
 
 
 @dataclass(frozen=True)
@@ -81,6 +84,8 @@ class DirectProviderWorker:
             f"Obligation: {envelope.obligation_title}\n"
             f"Falsification condition: {envelope.falsification_condition}\n"
             f"Attempt: {envelope.attempt}\n"
+            f"MCL Reflection Steering: {envelope.mcl_guidance or 'none'}\n"
+            f"Preferred Operators: {', '.join(envelope.mcl_preferred_operators)}\n"
             f"Hard NML Walls:\n" + "\n".join(f"- {w}" for w in envelope.hard_nml_walls) + "\n"
             f"Prior LFL Dead Ends (DO NOT REPEAT):\n" + "\n".join(f"- {d}" for d in envelope.lfl_dead_ends) + "\n\n"
             f"Context:\n{envelope.context_pack_text}"
@@ -164,6 +169,11 @@ class BossController:
             query=obl["title"],
             max_chars=4000,
         )
+        mcl_steer = self.runtime.mcl.reflect_and_steer(
+            goal_id,
+            record_event=(attempt > 1),
+            actor="boss_mcl",
+        )
         return TaskEnvelope(
             goal_id=goal_id,
             obligation_id=obligation_id,
@@ -173,17 +183,24 @@ class BossController:
             lfl_dead_ends=lfl_dead_ends,
             context_pack_text=ctx["text"],
             attempt=attempt,
+            mcl_recommended_action=mcl_steer["recommended_action"],
+            mcl_preferred_operators=list(mcl_steer["preferred_operators"]),
+            mcl_guidance=mcl_steer["next_hypothesis_guidance"],
         )
 
     def execute_obligation(self, goal_id: str, obligation_id: str) -> dict[str, Any]:
-        """Run WORKER -> HARD NML CHECK -> DETERMINISTIC VERIFIER -> CROSS-FAMILY CRITIC with local repair."""
+        """Run WORKER -> HARD NML CHECK -> DETERMINISTIC VERIFIER -> CROSS-FAMILY CRITIC with local repair & MCL telemetry."""
         state = self.runtime.plr.get_goal_state(goal_id)
         goal = state["goal"]
+        mcl_before = self.runtime.mcl.build_state_from_goal(goal_id)
         attempts_log: list[dict[str, Any]] = []
         rejections = 0
+        last_action = "continue_expand"
+        last_branch_id: str | None = None
 
         for attempt in range(1, self.max_repairs_per_obligation + 2):
             envelope = self.build_task_envelope(goal_id, obligation_id, attempt=attempt)
+            last_action = envelope.mcl_recommended_action
 
             # 1. Dispatch WORKER
             with self.runtime.store.transaction() as conn:
@@ -200,17 +217,24 @@ class BossController:
                         "family": self.worker.family,
                         "obligation_id": obligation_id,
                         "attempt": attempt,
+                        "mcl_action": envelope.mcl_recommended_action,
                     },
                 )
             worker_res = self.worker.execute(envelope)
 
             # 2. Record candidate branch through PLR Hard NML Filter (wall, not penalty)
+            chosen_operator = (
+                envelope.mcl_preferred_operators[0]
+                if attempt > 1 and envelope.mcl_preferred_operators
+                else "FORWARD"
+            )
             br_res = self.runtime.plr.step_branch(
                 BranchStepInput(
                     goal_id=goal_id,
                     obligation_id=obligation_id,
-                    operator="FORWARD",
+                    operator=chosen_operator,
                     hypothesis=worker_res.output_text[:500] or f"attempt_{attempt}",
+                    rationale=envelope.mcl_guidance[:240] if attempt > 1 else "",
                     scores=BranchScoreComponents(coherence=0.8, invariant_support=0.7, explanatory_gain=0.7),
                     actor=f"worker:{self.worker.name}",
                 )
@@ -226,6 +250,7 @@ class BossController:
                 continue
 
             branch_id = br_res["branch_id"]
+            last_branch_id = branch_id
 
             # 3. Deterministic Verification FIRST (claim_truth_lint + custom verifier if supplied)
             det_verdict: SignedVerdict | None = None
@@ -335,6 +360,20 @@ class BossController:
             )
 
             if w_crit["obligation_status"] == "discharged":
+                mcl_after = self.runtime.mcl.build_state_from_goal(goal_id)
+                self.runtime.mcl.record_decision(
+                    goal_id=goal_id,
+                    branch_id=last_branch_id,
+                    chosen_action=last_action,
+                    completeness_before=mcl_before.completeness_score,
+                    completeness_after=mcl_after.completeness_score,
+                    contradiction_before=mcl_before.contradiction_count,
+                    contradiction_after=mcl_after.contradiction_count,
+                    promotion_succeeded=True,
+                    outcome_label="success",
+                    metadata={"obligation_id": obligation_id, "attempts": attempt},
+                    actor="boss_mcl",
+                )
                 return {
                     "obligation_id": obligation_id,
                     "status": "discharged",
@@ -352,6 +391,20 @@ class BossController:
             if attempt >= 2 and (rejections / attempt) > OVERLINKING_REJECTION_THRESHOLD:
                 self._trigger_crisis_anchor(goal, obligation_id, worker_res.output_text)
 
+        mcl_after = self.runtime.mcl.build_state_from_goal(goal_id)
+        self.runtime.mcl.record_decision(
+            goal_id=goal_id,
+            branch_id=last_branch_id,
+            chosen_action=last_action,
+            completeness_before=mcl_before.completeness_score,
+            completeness_after=mcl_after.completeness_score,
+            contradiction_before=mcl_before.contradiction_count,
+            contradiction_after=mcl_after.contradiction_count,
+            branch_stopped_after=True,
+            outcome_label="failure",
+            metadata={"obligation_id": obligation_id, "attempts": len(attempts_log)},
+            actor="boss_mcl",
+        )
         return {
             "obligation_id": obligation_id,
             "status": "unresolved",

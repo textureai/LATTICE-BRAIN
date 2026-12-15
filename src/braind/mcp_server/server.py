@@ -1,4 +1,4 @@
-"""Official MCP server (`FastMCP`) exposing all 17 LATTICE-BRAIN tools and 3 `brain://` resources."""
+"""Official MCP server (`FastMCP`) exposing all 19 LATTICE-BRAIN tools and 3 `brain://` resources."""
 
 from __future__ import annotations
 
@@ -7,6 +7,8 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
+from braind.observability.snapshot_viz import export_current_snapshot
+from braind.observability.tree_viz import export_reasoning_tree
 from braind.plr.coherence_anchor import AnchorClaim, AnchorEdge, run_coherence_anchor
 from braind.plr.models import (
     BranchScoreComponents,
@@ -16,6 +18,7 @@ from braind.plr.models import (
     NMLWallInput,
     ObligationEdgeInput,
     ObligationInput,
+    ObligationRefineInput,
     SatisfactionSpec,
     WitnessSubmitInput,
 )
@@ -112,6 +115,7 @@ def create_mcp_server(runtime: BrainRuntime) -> FastMCP:
                     satisfaction=sat,
                     falsification_condition=raw["falsification_condition"],
                     criticality=raw.get("criticality", "standard"),
+                    rationale=raw.get("rationale", ""),
                 )
             )
         inp = GoalCompileInput(
@@ -129,6 +133,51 @@ def create_mcp_server(runtime: BrainRuntime) -> FastMCP:
             actor=actor,
         )
         return runtime.plr.compile_goal(inp)
+
+    @mcp.tool()
+    def plr_obligation_refine(
+        goal_id: str,
+        parent_obligation_id: str,
+        obligations: list[dict[str, Any]],
+        edges: list[dict[str, Any]] | None = None,
+        supersede_parent: bool = False,
+        reason: str = "",
+        actor: str = "agent",
+    ) -> dict[str, Any]:
+        """Decompose an open obligation into concrete child sub-obligations mid-flight (ratcheting DAG refinement)."""
+        obl_models: list[ObligationInput] = []
+        for raw in obligations:
+            sat_raw = raw.get("satisfaction") or {}
+            ev_raw = sat_raw.get("evidence")
+            ev = EvidenceRequirement.model_validate(ev_raw) if ev_raw is not None else None
+            sat = SatisfactionSpec(
+                mode=sat_raw.get("mode", "evidence"),
+                evidence=ev,
+                verifier_id=sat_raw.get("verifier_id"),
+                predicate=sat_raw.get("predicate") or {},
+                description=sat_raw.get("description", raw.get("title", "satisfaction")),
+            )
+            obl_models.append(
+                ObligationInput(
+                    ref=raw["ref"],
+                    kind=raw.get("kind", "leaf"),
+                    title=raw["title"],
+                    satisfaction=sat,
+                    falsification_condition=raw["falsification_condition"],
+                    criticality=raw.get("criticality", "standard"),
+                    rationale=raw.get("rationale", ""),
+                )
+            )
+        inp = ObligationRefineInput(
+            goal_id=goal_id,
+            parent_obligation_id=parent_obligation_id,
+            obligations=obl_models,
+            edges=[ObligationEdgeInput.model_validate(e) for e in (edges or [])],
+            supersede_parent=supersede_parent,
+            reason=reason,
+            actor=actor,
+        )
+        return runtime.plr.refine_obligation(inp)
 
     @mcp.tool()
     def plr_nml_add(
@@ -160,6 +209,7 @@ def create_mcp_server(runtime: BrainRuntime) -> FastMCP:
         goal_id: str,
         operator: str,
         hypothesis: str,
+        rationale: str = "",
         obligation_id: str | None = None,
         parent_branch_id: str | None = None,
         scores: dict[str, float] | None = None,
@@ -168,13 +218,14 @@ def create_mcp_server(runtime: BrainRuntime) -> FastMCP:
         dead_end_reason: str | None = None,
         actor: str = "agent",
     ) -> dict[str, Any]:
-        """Create/fork/score a typed derivation branch with Hard NML pre-filtering, S_b scoring, dominance pruning & LFL dead-end retention."""
+        """Create/fork/score a typed derivation branch with Hard NML pre-filtering, S_b scoring, dominance pruning & LFL dead-end retention. Include `rationale` explaining WHY this hypothesis was chosen."""
         inp = BranchStepInput(
             goal_id=goal_id,
             obligation_id=obligation_id,
             parent_branch_id=parent_branch_id,
             operator=operator,
             hypothesis=hypothesis,
+            rationale=rationale,
             scores=BranchScoreComponents.model_validate(scores or {}),
             explicit_nml_violations=explicit_nml_violations or [],
             mark_dead_end=mark_dead_end,
@@ -233,6 +284,8 @@ def create_mcp_server(runtime: BrainRuntime) -> FastMCP:
         goal_id: str,
         scope_statement: str = "",
         what_breaks_it: str = "",
+        next_intervention: str = "",
+        next_observable_result: str = "",
         actor: str = "agent",
     ) -> dict[str, Any]:
         """Evaluate the Publish Gate (theta=0.80, NML=0, positive evidence) into one of 4 honest closure outcomes."""
@@ -240,6 +293,8 @@ def create_mcp_server(runtime: BrainRuntime) -> FastMCP:
             goal_id,
             scope_statement=scope_statement,
             what_breaks_it=what_breaks_it,
+            next_intervention=next_intervention,
+            next_observable_result=next_observable_result,
             actor=actor,
         )
 
@@ -529,5 +584,142 @@ def create_mcp_server(runtime: BrainRuntime) -> FastMCP:
     def claim_truth_check(source_code: str) -> dict[str, Any]:
         """Run AST Claim-Truth verification on Python source (catches vacuous except-returns and unchecked guarded SQL writes)."""
         return verify_python_code(source_code).to_dict()
+
+    @mcp.tool()
+    def plr_render_tree(
+        project_id: str | None = None,
+        goal_id: str | None = None,
+        view: str = "tree",
+        actor: str = "",
+        output_path: str | None = None,
+        include_html: bool = False,
+    ) -> dict[str, Any]:
+        """Render interactive LATTICE-BRAIN visuals from live SQLite + Working Set + MCL state.
+
+        `view`:
+        - `'tree'` (default): full 4-column Reasoning Tree-Grid + Timeline Scrubber with hypothesis rationales.
+        - `'current'`: focused Live Frontier HUD (open obligations, MCL steering, PML candidates, guarding walls/LFL) + switchable Memory Snapshot tab.
+        - `'memory'`: Current Memory Snapshot (Working Set, Scoped Memories, Bookmarks, Bi-Temporal KG facts, Pending Dream Proposals).
+        - `'takeover'`: compact Takeover Ingestion Card confirming inherited goal, walls, LFL dead ends, memory, MCL steering, and next step.
+        - `'status'` (alias `'update'`): compact State Update Pulse Card showing what changed recently (`run_events`), latest verified wins, current open blocker, and MCL steering.
+        """
+        mode = (view or "tree").strip().lower()
+        if mode in ("current", "frontier", "memory", "takeover", "status", "update"):
+            return export_current_snapshot(
+                runtime.store,
+                working_set=runtime.working_set,
+                mcl=runtime.mcl,
+                project_id=project_id,
+                goal_id=goal_id,
+                initial_tab="frontier" if mode == "current" else mode,
+                actor=actor,
+                output_path=output_path,
+                include_html=include_html,
+            )
+        if mode != "tree":
+            raise ValueError(f"Unknown view: {view!r}; expected 'tree', 'current', 'memory', 'takeover', or 'status'")
+        return export_reasoning_tree(
+            runtime.store,
+            project_id=project_id,
+            goal_id=goal_id,
+            output_path=output_path,
+            include_html=include_html,
+        )
+
+    @mcp.tool()
+    def mcl_reflect_and_steer(
+        goal_id: str,
+        branch_id: str | None = None,
+        allowed_actions: list[str] | None = None,
+        forbidden_actions: list[str] | None = None,
+        require_replay_before_promote: bool = False,
+        forbid_fork: bool = False,
+        window_days: int = 30,
+        record_event: bool = True,
+        actor: str = "agent",
+    ) -> dict[str, Any]:
+        """Reflect on a goal's reasoning steps (PML/LFL, operators, NML walls, failure signatures, Policy Lattice) and emit concrete next-hypothesis steering guidance."""
+        from braind.plr.mcl import BossControlEnvelope
+
+        env = BossControlEnvelope(
+            allowed_actions=allowed_actions or [],
+            forbidden_actions=forbidden_actions or [],
+            require_replay_before_promote=require_replay_before_promote,
+            forbid_fork=forbid_fork,
+        )
+        return runtime.mcl.reflect_and_steer(
+            goal_id,
+            branch_id=branch_id,
+            envelope=env,
+            window_days=window_days,
+            record_event=record_event,
+            actor=actor,
+        )
+
+    @mcp.tool()
+    def mcl_recommend_action(
+        goal_id: str,
+        branch_id: str | None = None,
+        allowed_actions: list[str] | None = None,
+        forbidden_actions: list[str] | None = None,
+        require_replay_before_promote: bool = False,
+        forbid_fork: bool = False,
+        window_days: int = 30,
+    ) -> dict[str, Any]:
+        """Apply fail-closed MCL guards over the BOSS control envelope and rank legal meta-control actions using Policy Lattice telemetry."""
+        from braind.plr.mcl import BossControlEnvelope
+
+        env = BossControlEnvelope(
+            allowed_actions=allowed_actions or [],
+            forbidden_actions=forbidden_actions or [],
+            require_replay_before_promote=require_replay_before_promote,
+            forbid_fork=forbid_fork,
+        )
+        return runtime.mcl.recommend_action(
+            goal_id,
+            branch_id=branch_id,
+            envelope=env,
+            window_days=window_days,
+        )
+
+    @mcp.tool()
+    def mcl_record_decision(
+        goal_id: str,
+        chosen_action: str,
+        completeness_before: float,
+        completeness_after: float,
+        contradiction_before: int = 0,
+        contradiction_after: int = 0,
+        branch_id: str | None = None,
+        branch_stopped_after: bool = False,
+        promotion_succeeded: bool = False,
+        checkpoint_created: bool = False,
+        replay_verified_after: bool = False,
+        outcome_label: str = "neutral",
+        metadata: dict[str, Any] | None = None,
+        actor: str = "agent",
+    ) -> dict[str, Any]:
+        """Record an MCL meta-control decision outcome into `mcl_telemetry` so the Policy Lattice learns over time."""
+        return runtime.mcl.record_decision(
+            goal_id=goal_id,
+            branch_id=branch_id,
+            chosen_action=chosen_action,
+            completeness_before=completeness_before,
+            completeness_after=completeness_after,
+            contradiction_before=contradiction_before,
+            contradiction_after=contradiction_after,
+            branch_stopped_after=branch_stopped_after,
+            promotion_succeeded=promotion_succeeded,
+            checkpoint_created=checkpoint_created,
+            replay_verified_after=replay_verified_after,
+            outcome_label=outcome_label,
+            metadata=metadata,
+            actor=actor,
+        )
+
+    @mcp.tool()
+    def mcl_failure_observations(goal_id: str, limit: int = 100) -> dict[str, Any]:
+        """Read-only, bounded, goal-scoped grouping of recurring failure signatures (LFL dead ends, falsified witnesses, NML/crisis events) without exporting raw rejected text."""
+        return runtime.mcl.failure_observations(goal_id, limit=limit)
 
     return mcp

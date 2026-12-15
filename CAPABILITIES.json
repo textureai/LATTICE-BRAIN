@@ -1,7 +1,7 @@
 {
   "product": "LATTICE-BRAIN",
   "version": "0.1.0",
-  "schema_version": "1.0.0",
+  "schema_version": "1.2.0",
   "updated_at": "2026-12-15",
   "subsystems": [
     {
@@ -10,7 +10,7 @@
       "completeness_percent": 100,
       "owner_module": "braind.db.schema",
       "test_file": "tests/test_vocabulary_sync.py",
-      "description": "Single-source constants.py generating all 28 SQLite CHECK constraints and WAL 10-table schema."
+      "description": "Single-source constants.py generating all 30 SQLite CHECK constraints and WAL 17-table schema (including v1.1.0 rationales and v1.2.0 mcl_telemetry)."
     },
     {
       "id": "plr_obligations_and_branching",
@@ -18,7 +18,7 @@
       "completeness_percent": 100,
       "owner_module": "braind.plr.engine",
       "test_file": "tests/test_plr_obligations.py",
-      "description": "Obligation DAG compiler, zero-eval SatisfactionSpec, Hard NML pre-filter (wall not penalty), 20-op S_b branching, dominance pruning, LFL retention, Proof Ladder, 0.50 cap, 0.80 Publish Gate, deterministic override, obligation-local repair."
+      "description": "Obligation DAG compiler & mid-flight refinement (plr_obligation_refine), zero-eval SatisfactionSpec, Hard NML pre-filter (wall not penalty), 20-op S_b branching, dominance pruning, LFL retention, Proof Ladder, 0.50 cap, 0.80 Publish Gate, deterministic override, obligation-local repair."
     },
     {
       "id": "coherence_anchor_and_compaction",
@@ -69,12 +69,20 @@
       "description": "In-process BOSS-Lite controller (WORKER->VERIFIER->CRITIC), Task Envelope (NML+LFL+memory), cross-family critic enforcement, obligation-local repair, S-Head crisis veto, OpenAI & Anthropic HTTP adapters."
     },
     {
+      "id": "mcl_lite_meta_controller",
+      "status": "implemented",
+      "completeness_percent": 100,
+      "owner_module": "braind.plr.mcl",
+      "test_file": "tests/test_mcl.py",
+      "description": "MCL-Lite Meta-Control Layer: MetaControlState & bucketed signature, fail-closed BossControlEnvelope guards, SQLite Policy Lattice utility learning (min_sample=8), read-only structured failure observations, and closed-loop reflect_and_steer updating next-hypothesis operators & guidance."
+    },
+    {
       "id": "mcp_sidecar_and_local_telemetry",
       "status": "implemented",
       "completeness_percent": 100,
       "owner_module": "braind.mcp_server.server",
       "test_file": "tests/test_mcp_e2e.py",
-      "description": "Official MCP server (17 tools + 3 brain:// resources, stdio & Streamable HTTP), CLI (init/mcp/status/doctor/dream/serve-events), local HTTP/SSE telemetry."
+      "description": "Official MCP server (23 tools incl. plr_render_tree & 4 MCL tools + 3 brain:// resources, stdio & Streamable HTTP), CLI (init/mcp/status/doctor/dream/install-skills/render-tree/serve-events), local HTTP/SSE telemetry + /tree interactive Reasoning Tree-Grid visualizer + /api/mcl endpoint."
     },
     {
       "id": "openharness_acp_bridge",

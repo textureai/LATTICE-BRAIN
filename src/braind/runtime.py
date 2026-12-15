@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ from braind.memory.store import MemoryStore
 from braind.memory.working_set import WorkingSetManager, memory_application_instruction
 from braind.plr.coherence_anchor import compact_context_layers
 from braind.plr.engine import PLREngine
+from braind.plr.mcl import MCLEngine
 from braind.portals.engine import PortalEngine
 
 
@@ -25,6 +27,7 @@ class BrainRuntime:
         self.store = BrainStore(self.config.storage.resolved_db_path())
         self.embedder = Embedder(self.config.embeddings)
         self.plr = PLREngine(self.store)
+        self.mcl = MCLEngine(self.store)
         self.portals = PortalEngine(self.store)
         self.working_set = WorkingSetManager(self.config.storage.resolved_working_set_root())
         self.memory = MemoryStore(self.store, embedder=self.embedder)
@@ -58,25 +61,25 @@ class BrainRuntime:
                 dict(r)
                 for r in conn.execute(
                     """
-                    SELECT goal_id, thread_id, title, goal_text, binding_constraint, minimal_floor, cheapest_kill_test
+                    SELECT goal_id, thread_id, title, goal_text, binding_constraint, minimal_floor, cheapest_kill_test, status, closure_json
                     FROM goals
-                    WHERE project_id = ? AND thread_id = ? AND status = 'active'
-                    ORDER BY updated_at DESC LIMIT 3
+                    WHERE project_id = ? AND thread_id = ? AND status IN ('active', 'paused')
+                    ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, updated_at DESC LIMIT 3
                     """,
                     (project_id, thread_id),
                 ).fetchall()
             ]
             # Cross-thread takeover fallback: if a new thread/provider takes over a project,
-            # automatically surface the project's active goals without requiring manual IDs.
+            # automatically surface the project's active or checkpoint-paused goals without requiring manual IDs.
             if not active_goals:
                 active_goals = [
                     dict(r)
                     for r in conn.execute(
                         """
-                        SELECT goal_id, thread_id, title, goal_text, binding_constraint, minimal_floor, cheapest_kill_test
+                        SELECT goal_id, thread_id, title, goal_text, binding_constraint, minimal_floor, cheapest_kill_test, status, closure_json
                         FROM goals
-                        WHERE project_id = ? AND status = 'active'
-                        ORDER BY updated_at DESC LIMIT 3
+                        WHERE project_id = ? AND status IN ('active', 'paused')
+                        ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, updated_at DESC LIMIT 3
                         """,
                         (project_id,),
                     ).fetchall()
@@ -101,7 +104,7 @@ class BrainRuntime:
                         """
                         SELECT obligation_id, title, status, proof_status, falsification_condition
                         FROM obligations
-                        WHERE goal_id = ? AND status != 'discharged'
+                        WHERE goal_id = ? AND status NOT IN ('discharged', 'superseded', 'waived')
                         """,
                         (g["goal_id"],),
                     ).fetchall()
@@ -125,8 +128,18 @@ class BrainRuntime:
             floor_lines.append("## Active Goals")
             for g in active_goals:
                 floor_lines.append(
-                    f"- [{g['goal_id']}] (thread={g['thread_id']}) {g['title']} (constraint={g['binding_constraint']}, kill_test={g['cheapest_kill_test']})"
+                    f"- [{g['goal_id']}] (thread={g['thread_id']}, status={g['status']}) {g['title']} (constraint={g['binding_constraint']}, kill_test={g['cheapest_kill_test']})"
                 )
+                if g.get("closure_json"):
+                    try:
+                        cmeta = json.loads(g["closure_json"])
+                        ni = cmeta.get("next_intervention") or {}
+                        if isinstance(ni, dict) and ni.get("intervention"):
+                            floor_lines.append(
+                                f"  next_intervention: {ni['intervention']} | observable: {ni.get('observable_result', '')}"
+                            )
+                    except (ValueError, TypeError):
+                        pass
         if hard_walls:
             floor_lines.append("## HARD NML WALLS (MUST NOT VIOLATE)")
             for w in hard_walls:
@@ -164,12 +177,23 @@ class BrainRuntime:
                 tag = "[BOOKMARK] " if item["is_bookmark"] else ""
                 inf_lines.append(f"- {tag}({item['scope']}/{item['item_type']}) {item['title']}: {item['content_text']}")
 
-        # Inv layer: LFL Dead Ends (negative-space memory)
+        # Inv layer: LFL Dead Ends (negative-space memory) + MCL Reflection Steering
         inv_lines: list[str] = []
         if lfl_dead_ends:
             inv_lines.append("### LFL Dead Ends (Do Not Repeat)")
             for d in lfl_dead_ends:
                 inv_lines.append(f"- [{d['branch_id']}] {d['hypothesis']} -> {d['dead_end_reason']}")
+
+        mcl_guidance = ""
+        if active_goals:
+            primary_goal_id = active_goals[0]["goal_id"]
+            steer = self.mcl.reflect_and_steer(primary_goal_id, record_event=False)
+            mcl_guidance = steer["next_hypothesis_guidance"]
+            inv_lines.append("### MCL Meta-Control Steering")
+            inv_lines.append(f"- {mcl_guidance}")
+            if steer["observed_patterns"]:
+                for pat in steer["observed_patterns"][:3]:
+                    inv_lines.append(f"- Observed: {pat}")
 
         # Diag layer: Active Portals (with [PROVISIONAL] prefix where required)
         active_portals = self.portals.list_active_portals(project_id)
@@ -202,6 +226,7 @@ class BrainRuntime:
             "lfl_dead_end_count": len(lfl_dead_ends),
             "recalled_memory_count": len(recalled["items"]),
             "active_portal_count": len(active_portals),
+            "mcl_guidance": mcl_guidance,
             "scope_mix": recalled["scope_mix"],
             **compacted,
         }

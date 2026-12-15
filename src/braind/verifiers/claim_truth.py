@@ -21,7 +21,13 @@ from typing import Any
 from braind.constants import VERDICTS
 
 _GUARDED_WRITE_RE = re.compile(
-    r"\b(UPDATE|DELETE)\b[\s\S]*?\bWHERE\b[\s\S]*?\b(status|state|lease|version|expires|revoked_at|deleted_at|active)\b",
+    r"\b(UPDATE|DELETE)\b[\s\S]*?\bWHERE\b[\s\S]*?(?:"
+    r"\b(?:status|state|lease|version|expires|revoked_at|deleted_at|active|"
+    r"epoch|fence_token|tokens|balance|quota|count|lock|owner|generation|revision|seq)\b"
+    r"|\bAND\b"
+    r"|>=|<=|!=|<>|>|<"
+    r"|\bIS\s+(?:NOT\s+)?NULL\b"
+    r")",
     re.I,
 )
 
@@ -76,12 +82,16 @@ def _returns_truthy_success(node: ast.Return) -> bool:
     return False
 
 
-def _has_rowcount_check(func_node: ast.AST) -> bool:
+def _has_rowcount_check(func_node: ast.AST, *, write_line: int, sql_has_returning: bool) -> bool:
     for n in ast.walk(func_node):
-        if isinstance(n, ast.Attribute) and n.attr in ("rowcount", "fetchone", "fetchall"):
-            return True
-        if isinstance(n, ast.Constant) and isinstance(n.value, str) and "RETURNING" in n.value.upper():
-            return True
+        lineno = getattr(n, "lineno", 0)
+        if lineno < write_line:
+            continue
+        if isinstance(n, ast.Attribute):
+            if n.attr == "rowcount":
+                return True
+            if sql_has_returning and n.attr in ("fetchone", "fetchall"):
+                return True
     return False
 
 
@@ -110,21 +120,26 @@ def lint_python_source(source: str) -> list[ClaimTruthFinding]:
                         )
 
         # Rule 2: WRITE_CLAIM_WITHOUT_ROWCOUNT
-        has_guarded_write = False
-        write_line = node.lineno
+        guarded_writes: list[tuple[int, bool]] = []
         for sub in ast.walk(node):
             if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
                 if _GUARDED_WRITE_RE.search(sub.value):
-                    has_guarded_write = True
-                    write_line = sub.lineno
-                    break
-        if has_guarded_write and not _has_rowcount_check(node):
+                    guarded_writes.append((sub.lineno, "RETURNING" in sub.value.upper()))
+        unchecked_write_line = next(
+            (
+                w_line
+                for w_line, has_ret in guarded_writes
+                if not _has_rowcount_check(node, write_line=w_line, sql_has_returning=has_ret)
+            ),
+            None,
+        )
+        if unchecked_write_line is not None:
             for sub in ast.walk(node):
                 if isinstance(sub, ast.Return) and _returns_truthy_success(sub):
                     findings.append(
                         ClaimTruthFinding(
                             rule="WRITE_CLAIM_WITHOUT_ROWCOUNT",
-                            line=write_line,
+                            line=unchecked_write_line,
                             function=fn_name,
                             detail="guarded UPDATE/DELETE returns truthy success without inspecting rowcount/RETURNING",
                         )

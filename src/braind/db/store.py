@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from braind.constants import RUN_EVENT_TYPES
-from braind.db.schema import SCHEMA_VERSION, build_ddl_statements
+from braind.db.schema import SCHEMA_VERSION, build_ddl_statements, sql_check
 
 
 def utcnow_iso() -> str:
@@ -65,6 +65,48 @@ class BrainStore:
         with self.transaction() as conn:
             for stmt in build_ddl_statements():
                 conn.execute(stmt)
+            # Idempotent v1.1.0 migration: add `rationale` column to existing DBs
+            for table in ("obligations", "branches"):
+                cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+                if "rationale" not in cols:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN rationale TEXT NOT NULL DEFAULT ''")
+            # Idempotent v1.2.0 migration: upgrade `run_events` CHECK constraint to include new canonical event types
+            # while preserving every existing row and exact `seq` autoincrement value.
+            re_sql_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'run_events'"
+            ).fetchone()
+            if re_sql_row and "mcl_reflection_steered" not in str(re_sql_row["sql"]):
+                conn.execute(
+                    f"""
+                    CREATE TABLE run_events__v120 (
+                        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                        event_id TEXT NOT NULL UNIQUE,
+                        project_id TEXT NOT NULL,
+                        thread_id TEXT NOT NULL,
+                        goal_id TEXT,
+                        event_type TEXT NOT NULL {sql_check("event_type", RUN_EVENT_TYPES)},
+                        actor TEXT NOT NULL,
+                        payload_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO run_events__v120(
+                        seq, event_id, project_id, thread_id, goal_id,
+                        event_type, actor, payload_json, created_at
+                    )
+                    SELECT seq, event_id, project_id, thread_id, goal_id,
+                           event_type, actor, payload_json, created_at
+                    FROM run_events
+                    ORDER BY seq ASC
+                    """
+                )
+                conn.execute("DROP TABLE run_events")
+                conn.execute("ALTER TABLE run_events__v120 RENAME TO run_events")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_run_events_scope ON run_events(project_id, thread_id, seq)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_run_events_goal ON run_events(goal_id, seq)")
             conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
                 (SCHEMA_VERSION, utcnow_iso()),
@@ -181,6 +223,10 @@ class BrainStore:
                 r["truth_status"]: r["c"]
                 for r in conn.execute("SELECT truth_status, COUNT(*) AS c FROM kg_edges GROUP BY truth_status")
             }
+            mcl_decisions = {
+                r["outcome_label"]: r["c"]
+                for r in conn.execute("SELECT outcome_label, COUNT(*) AS c FROM mcl_telemetry GROUP BY outcome_label")
+            }
             events_total = conn.execute("SELECT COUNT(*) AS c FROM run_events").fetchone()["c"]
         return {
             "schema_version": SCHEMA_VERSION,
@@ -193,5 +239,6 @@ class BrainStore:
             "memory_items": memories,
             "kg_edges": kg_edges,
             "dream_proposals": dreams,
+            "mcl_decisions": mcl_decisions,
             "run_events_total": events_total,
         }

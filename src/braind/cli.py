@@ -13,6 +13,8 @@ from braind.config import DEFAULT_CONFIG_PATH, DEFAULT_HOME, load_config
 from braind.constants import CANONICAL_SQL_ENUMS
 from braind.mcp_server.server import create_mcp_server
 from braind.observability.http_server import create_telemetry_server
+from braind.observability.snapshot_viz import export_current_snapshot
+from braind.observability.tree_viz import export_reasoning_tree
 from braind.runtime import BrainRuntime
 
 app = typer.Typer(help="LATTICE-BRAIN standalone reasoning, Portals, BOSS-Lite & memory sidecar.")
@@ -87,7 +89,7 @@ def status(
         typer.echo(json.dumps(summary, indent=2, sort_keys=True))
     else:
         typer.echo(f"LATTICE-BRAIN ({summary['schema_version']}) — {summary['db_path']}")
-        for key in ("goals", "obligations", "branches", "active_nml_walls", "portals", "memory_items", "kg_edges", "dream_proposals"):
+        for key in ("goals", "obligations", "branches", "active_nml_walls", "portals", "memory_items", "kg_edges", "dream_proposals", "mcl_decisions"):
             typer.echo(f"  {key}: {summary[key]}")
         typer.echo(f"  run_events_total: {summary['run_events_total']}")
 
@@ -139,19 +141,86 @@ def install_skills(
     target: Optional[Path] = typer.Option(
         None,
         "--target",
-        help="Destination skills directory (defaults to ~/.agents/skills/lattice-brain).",
+        help="Destination skills directory (if omitted, installs to ~/.agents/skills, ~/.gemini/config/skills, and ~/.claude/skills).",
     ),
 ) -> None:
-    """Install the interactive `/lattice-brain` workflow skill for T3 Code, Codex, Grok, Cursor, and Claude."""
+    """Install the interactive `/lattice-brain` workflow skill for T3 Code, Codex, Grok, Cursor, Antigravity, and Claude."""
     src_skill = Path(__file__).resolve().parents[2] / "skills" / "lattice-brain" / "SKILL.md"
     if not src_skill.exists():
         typer.echo(f"Bundled skill not found at {src_skill}", err=True)
         raise typer.Exit(code=1)
-    dest_dir = (target or (Path.home() / ".agents" / "skills" / "lattice-brain")).expanduser().resolve()
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest_file = dest_dir / "SKILL.md"
-    shutil.copyfile(src_skill, dest_file)
-    typer.echo(f"Installed /lattice-brain skill to {dest_file}")
+    if target is not None:
+        dest_dirs = [target.expanduser().resolve()]
+    else:
+        home = Path.home()
+        dest_dirs = [
+            (home / ".agents" / "skills" / "lattice-brain").resolve(),
+            (home / ".gemini" / "config" / "skills" / "lattice-brain").resolve(),
+            (home / ".claude" / "skills" / "lattice-brain").resolve(),
+        ]
+    for dest_dir in dest_dirs:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_file = dest_dir / "SKILL.md"
+        shutil.copyfile(src_skill, dest_file)
+        typer.echo(f"Installed /lattice-brain skill to {dest_file}")
+
+
+@app.command("render-tree")
+def render_tree(
+    project: Optional[str] = typer.Option(None, "--project", "-p", help="Project ID (defaults to latest active/paused goal if omitted)."),
+    goal: Optional[str] = typer.Option(None, "--goal", "-g", help="Specific Goal ID to visualize."),
+    view: str = typer.Option("tree", "--view", "-v", help="Visualization view: 'tree' (full scrubber), 'current' (live frontier HUD + memory), 'memory' (memory snapshot), 'takeover' (ingestion card), or 'status' (state update pulse)."),
+    actor: str = typer.Option("", "--actor", help="Optional current actor/provider label for the takeover card."),
+    out: Optional[Path] = typer.Option(None, "--out", "-o", help="Output HTML path (defaults to ~/.lattice-brain/visuals/<project>_<goal>_<view>.html)."),
+    as_json: bool = typer.Option(False, "--json", help="Emit structured JSON summary (including html_path)."),
+    config: Optional[Path] = typer.Option(None, "--config", help="Path to config.yaml"),
+) -> None:
+    """Export interactive LATTICE-BRAIN visuals: Reasoning Tree (`tree`), Live Frontier HUD (`current`), Memory Snapshot (`memory`), or Takeover Card (`takeover`)."""
+    runtime = BrainRuntime(load_config(config))
+    mode = (view or "tree").strip().lower()
+    try:
+        if mode in ("current", "frontier", "memory", "takeover", "status", "update"):
+            res = export_current_snapshot(
+                runtime.store,
+                working_set=runtime.working_set,
+                mcl=runtime.mcl,
+                project_id=project,
+                goal_id=goal,
+                initial_tab="frontier" if mode == "current" else mode,
+                actor=actor,
+                output_path=out,
+                include_html=False,
+            )
+        elif mode == "tree":
+            res = export_reasoning_tree(
+                runtime.store,
+                project_id=project,
+                goal_id=goal,
+                output_path=out,
+                include_html=False,
+            )
+        else:
+            raise ValueError(f"Unknown --view {view!r}; expected 'tree', 'current', 'memory', 'takeover', or 'status'")
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+
+    if as_json:
+        typer.echo(json.dumps(res, indent=2, sort_keys=True))
+    else:
+        s = res["summary"]
+        if mode in ("current", "frontier", "memory", "takeover", "status", "update"):
+            typer.echo(f"Rendered Live Cockpit ({res['view']}): {res['html_path']}")
+            typer.echo(
+                f"  project: {res['project_id']} | goal: {res['goal_id'] or 'none'} | open: {s['open_obligations']} "
+                f"| walls: {s['hard_walls']} | working_set: {s['working_set_files']} | kg: {s['kg_active']} | memories: {s['active_memories']} | dreams: {s['dreams_pending']}"
+            )
+        else:
+            typer.echo(f"Rendered Reasoning Tree-Grid: {res['html_path']}")
+            typer.echo(
+                f"  goal: {res['goal_id']} ({res['project_id']}) | discharged: {s['discharged']}/{s['total_obligations']} "
+                f"| walls: {s['hard_walls']} | LFL: {s['lfl_dead_ends']} | portals: {s['portals']} | steps: {s['step_count']}"
+            )
 
 
 @app.command("serve-events")
@@ -160,10 +229,10 @@ def serve_events(
     port: int = typer.Option(7421, help="Bind port."),
     config: Optional[Path] = typer.Option(None, "--config", help="Path to config.yaml"),
 ) -> None:
-    """Serve local HTTP `/health`, `/api/status`, and `/api/events` (JSON & SSE) telemetry."""
+    """Serve local HTTP `/health`, `/api/status`, `/api/events` (JSON & SSE), `/tree`, and `/api/tree`."""
     runtime = BrainRuntime(load_config(config))
     srv = create_telemetry_server(runtime, host=host, port=port)
-    typer.echo(f"Serving LATTICE-BRAIN telemetry on http://{host}:{port} (/health, /api/status, /api/events)")
+    typer.echo(f"Serving LATTICE-BRAIN telemetry on http://{host}:{port} (/health, /api/status, /api/events, /tree, /api/tree)")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

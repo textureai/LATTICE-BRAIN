@@ -193,3 +193,108 @@ def revoke(conn, key_id):
     assert cmd_fail.verdict == "falsified"
     cmd_missing = run_deterministic_command(["/nonexistent_binary_xyz_12345"])
     assert cmd_missing.verdict == "unverifiable"
+
+
+def test_honest_incomplete_checkpoint_stays_visible_and_reactivates_on_resume(tmp_path):
+    rt = BrainRuntime.for_paths(tmp_path / "b.db", tmp_path / "ws")
+    gid, oid = _setup_goal(rt)
+
+    # Record an LFL dead end and hit premature honest_incomplete_checkpoint (status='paused')
+    rt.plr.step_branch(
+        BranchStepInput(
+            goal_id=gid,
+            obligation_id=oid,
+            operator="FORWARD",
+            hypothesis="Hardcode empty digest",
+            mark_dead_end=True,
+            dead_end_reason="Fails non-empty vectors",
+        )
+    )
+    rt.plr.submit_witness(
+        WitnessSubmitInput(
+            goal_id=gid,
+            obligation_id=oid,
+            witness_kind="deterministic_test",
+            verdict="verified",
+            confidence=0.95,
+            confidence_basis="single_sample",
+            independence_group="guess_1",
+            source_artifact_id="turn_1",
+            payload={"note": "guess"},
+        )
+    )
+    chk = rt.plr.close_goal(gid)
+    assert chk["outcome"] == "honest_incomplete_checkpoint"
+    assert rt.plr.get_goal_state(gid)["goal"]["status"] == "paused"
+
+    # Cross-thread takeover must still see the unfinished paused goal, open obligations & LFL dead ends
+    pack = rt.build_context_pack(project_id="p", thread_id="takeover-thread", query="checksum")
+    assert gid in pack["active_goal_ids"]
+    assert pack["open_obligation_count"] == 1
+    assert pack["lfl_dead_end_count"] == 1
+
+    # Resuming work via witness submission automatically flips status back to 'active'
+    rt.plr.submit_witness(
+        WitnessSubmitInput(
+            goal_id=gid,
+            obligation_id=oid,
+            witness_kind="deterministic_test",
+            verdict="verified",
+            confidence=1.0,
+            confidence_basis="deterministic_compute",
+            independence_group="pytest",
+            source_artifact_id="run_final",
+            payload={"passed": 10},
+        )
+    )
+    assert rt.plr.get_goal_state(gid)["goal"]["status"] == "active"
+
+    # Once closed as verified_conclusion, goal is no longer surfaced as active
+    done = rt.plr.close_goal(gid)
+    assert done["outcome"] == "verified_conclusion"
+    pack_after = rt.build_context_pack(project_id="p", thread_id="takeover-thread", query="checksum")
+    assert gid not in pack_after["active_goal_ids"]
+
+
+def test_claim_truth_catches_general_guarded_writes_and_select_fetchone_bypass():
+    # Guarded numeric/token write without rowcount check
+    bad_bucket = """
+def consume_tokens(conn, bucket_id, amount):
+    conn.execute("UPDATE buckets SET tokens = tokens - ? WHERE bucket_id = ? AND tokens >= ?", (amount, bucket_id, amount))
+    return {"ok": True}
+"""
+    v_bucket = verify_python_code(bad_bucket)
+    assert v_bucket.verdict == "falsified"
+    assert any("WRITE_CLAIM_WITHOUT_ROWCOUNT" in r for r in v_bucket.reasons)
+
+    # Earlier SELECT .fetchone() must NOT mask a later unchecked guarded UPDATE
+    bad_select_then_update = """
+def consume_with_select(conn, bucket_id, amount):
+    row = conn.execute("SELECT tokens FROM buckets WHERE bucket_id = ?", (bucket_id,)).fetchone()
+    if row is None:
+        return {"ok": False}
+    conn.execute("UPDATE buckets SET tokens = tokens - ? WHERE bucket_id = ? AND tokens >= ?", (amount, bucket_id, amount))
+    return {"ok": True}
+"""
+    v_bypass = verify_python_code(bad_select_then_update)
+    assert v_bypass.verdict == "falsified"
+    assert any("WRITE_CLAIM_WITHOUT_ROWCOUNT" in r for r in v_bypass.reasons)
+
+    # UPDATE ... RETURNING with .fetchone() on/after write line is valid
+    good_returning = """
+def consume_returning(conn, bucket_id, amount):
+    row = conn.execute(
+        "UPDATE buckets SET tokens = tokens - ? WHERE bucket_id = ? AND tokens >= ? RETURNING tokens",
+        (amount, bucket_id, amount),
+    ).fetchone()
+    return {"ok": row is not None}
+"""
+    assert verify_python_code(good_returning).verdict == "verified"
+
+    # Simple primary-key UPDATE without guard condition should not false-positive
+    simple_pk = """
+def rename_user(conn, user_id, name):
+    conn.execute("UPDATE users SET name = ? WHERE id = ?", (name, user_id))
+    return {"ok": True}
+"""
+    assert verify_python_code(simple_pk).verdict == "verified"
