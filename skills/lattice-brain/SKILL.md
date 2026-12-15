@@ -1,6 +1,6 @@
 ---
 name: lattice-brain
-description: Interactive LATTICE-BRAIN workflow for T3 Code, Codex, Grok, Cursor, Antigravity, and Claude Code. Supports `/lattice-brain` (interactive setup Q&A), `goal`, `research`, `reflect`, `tree`, `tree current`, `memory`, `status`, `handoff`, `takeover`, `debug`, `portal`, and `verify` — zero MCP jargon required from the user.
+description: Interactive LATTICE-BRAIN workflow for T3 Code, Codex, Grok, Cursor, Antigravity, and Claude Code. Supports `/lattice-brain` (interactive setup Q&A), `goal`, `revise`, `todo`, `rules`, `rule`, `research`, `reflect`, `tree`, `tree current`, `memory`, `dream`, `check-diff`, `export`, `diagnostics`, `status`, `help`, `handoff`, `takeover`, `debug`, `portal`, and `verify` — zero MCP jargon required from the user.
 ---
 # LATTICE-BRAIN Interactive Skill (`/lattice-brain`)
 
@@ -28,11 +28,49 @@ Start a new structured goal with minimal friction.
 3. Once answered (or immediately if the user already gave enough detail):
    - Call `plr_goal_compile` with:
      - `binding_constraint`, `minimal_floor`, `cheapest_kill_test`
-     - Concrete `obligations` with `requires` edges (DAG order)
+     - Concrete `obligations` (include `rationale` on each step!) with `requires` edges (DAG order)
      - Any Hard NML walls (`nml_walls`)
    - Save key user decisions to `memory_remember(scope="project", project_id=<slug>, ...)` and `working_set_write`.
+   - **Automatically render the Goal Kickoff & Plan Card** right after compiling so the user immediately sees you understood the goal, the ordered execution plan, minimal floor, cheapest kill-test, locked Hard NML guardrails, and any inherited project context:
+     - Call `plr_render_tree(project_id=<slug>, goal_id=<goal_id>, view="kickoff", actor=<your actor name>)`.
+     - If your host supports `html_preview` / `html_render` (e.g. T3 Code), preview `html_path` with `html_preview` and render it inline via `html_render` using the exact `contentHeight`. Otherwise link `html_path` with a short plain-English summary.
    - If the user picked **design first**: explore alternatives, log any rejected naive approach via `plr_branch_step` (refuted -> LFL dead end), summarize in plain English, and offer `/lattice-brain handoff`.
    - If the user picked **build straight through**: enter the **Autonomous Execution Loop** below immediately!
+
+---
+
+### 1b. `/lattice-brain revise <goal revision>` (Structurally Revise the Active Goal)
+Structurally revise the active or paused goal mid-flight (changing scope, minimal floor, cheapest kill-test, adding/updating/superseding obligations, or adding/relaxing Hard NML walls) while preserving already-verified work.
+
+1. Call `brain_context_pack(project_id=<slug>, thread_id="auto", query="active goal obligations walls")` and read `brain://goal/<active_goal_id>/state` to inspect exact existing `obligation_id`s and `wall_id`s.
+2. Call `plr_goal_revise` with:
+   - Only the goal fields that actually changed (`title`, `goal_text`, `minimal_floor`, `cheapest_kill_test`, `binding_constraint`, `publish_threshold`) — leave unchanged fields omitted so the diff accurately marks them `UNCHANGED`!
+   - `reason`: concise plain-English summary of why the goal is being revised.
+   - `add_obligations` (with `rationale`!), `update_obligations`, `supersede_obligation_ids`, `add_edges`, `add_nml_walls`, and/or `deactivate_wall_ids`. Preserve already-discharged obligations unless the revision explicitly invalidates them (`reset_if_discharged=True`).
+3. **Automatically render the Goal Revision Diff Card** right after revising so the user sees the exact updated plan with `NEW`, `UPDATED`, `SUPERSEDED`, `RELAXED`, and `UNCHANGED` badges:
+   - Call `plr_render_tree(project_id=<slug>, goal_id=<goal_id>, view="revise", actor=<your actor name>)`.
+   - If running in T3 Code with `html_preview` / `html_render`, preview `html_path` with `html_preview` and render it inline via `html_render` using the exact `contentHeight`. Otherwise link `html_path` with a concise summary of what changed vs stayed the same.
+4. Update `working_set_write` (`DECISIONS.md`) if the revision changes core architecture decisions, and continue execution or await user confirmation as appropriate.
+
+---
+
+### 1c. `/lattice-brain todo` & `/lattice-brain todo <item>` (Shared Project To-Do List)
+Manage a persistent project-scoped To-Do backlog that **both the user and any agent/model** can add to, update, and complete across threads.
+
+- **`/lattice-brain todo`** (no item): calls `project_todo(project_id=<slug>, action="list")` and displays the visual Project To-Do Board inline (`html_preview` + `html_render`).
+- **`/lattice-brain todo <item>`**: calls `project_todo(project_id=<slug>, action="add", title=<item>, added_by="user")` (inferring `priority="high"`/`"urgent"` if the user specifies urgency, and linking the active `goal_id` if one exists) and renders the updated To-Do Board inline!
+- **`/lattice-brain todo done <id or text>`** / **`start <id or text>`** / **`remove <id or text>`**: calls `project_todo(project_id=<slug>, action="done"|"start"|"delete", todo_id=<ref>)` and renders the updated To-Do Board inline.
+- **Agent hygiene:** During complex multi-step work, proactively add discovered follow-up tasks via `project_todo(project_id=<slug>, action="add", title=..., added_by=<actor>)` and mark items `done` as you complete them.
+
+---
+
+### 1d. `/lattice-brain rules` & `/lattice-brain rule <new rule>` (Standing Master Agent Rules)
+Standing directives automatically injected into the **indestructible Hard Floor** of `brain_context_pack` so every agent & model follows them on every goal.
+
+- **`/lattice-brain rules`**: calls `master_rules(action="list", project_id=<slug>)` and displays the numbered Master Rules Card inline (`html_preview` + `html_render`).
+- **`/lattice-brain rule <new rule>`**: calls `master_rules(action="add", statement=<new rule>, scope="global"` — or `scope="project"` if the user explicitly says "for this project" — `project_id=<slug>, enforcement="must"|"avoid"|"prefer")` and renders the updated Master Rules Card inline!
+- **Interactive removal via chat:** Whenever the user asks in chat to remove, drop, or disable a rule (e.g., *"remove rule #2"*, *"drop the rule about mocks"*), call `master_rules(action="remove", rule_id=<#number, rule_id, or matching phrase>, project_id=<slug>)` and re-render the updated Master Rules Card inline.
+- **Mandatory adherence:** On every goal, check `## MASTER RULES (FOLLOW FOR EVERY GOAL)` from `brain_context_pack` and follow every active rule without exception.
 
 ---
 
@@ -82,10 +120,10 @@ Use right before switching providers in T3 Code or pausing for the day.
 ---
 
 ### 6. `/lattice-brain verify` (Audit & Honest Closure)
-1. Run `claim_truth_check` on every Python file created or modified for the active goal. Fix any `VACUOUS_SUCCESS_ON_EXCEPTION` or `WRITE_CLAIM_WITHOUT_ROWCOUNT` findings and re-check.
-2. Run the project's actual test/build/check commands in the terminal.
-3. Submit real deterministic evidence via `plr_witness_submit(..., confidence_basis="deterministic_compute", ...)` for each verified obligation. Never submit fake `single_sample` guesses (they cap at `0.50` and cannot pass the `0.80` Publish Gate).
-4. Call `plr_goal_close` (passing concrete `next_intervention` and `next_observable_result` if incomplete) and report the exact closure outcome (`verified_conclusion`, `derived_contradiction`, `no_path`, or `honest_incomplete_checkpoint`) honestly.
+1. Run `claim_truth_check(source_code, filename=<path>)` on every Python, TypeScript/JS, Go, or Rust file created or modified for the active goal. Fix any Claim-Truth findings and re-check.
+2. Prefer **unforgeable server-executed witnesses**: call `plr_verify_command(goal_id, obligation_id, command=[...], cwd=<repo_root>, watch_paths=[...])` so `braind` itself executes the real test/build command, binds `git HEAD` + watched-file SHA-256 fingerprints, and mints a `server_executed` witness. (Never submit fake `single_sample` guesses — they cap at `0.50` and cannot pass the `0.80` Publish Gate.)
+3. Run `plr_check_diff(project_id=<slug>, repo_path=<repo_root>)` to ensure zero Hard NML wall violations or Claim-Truth defects remain in the git diff; if `html_path` is returned and your host supports `html_preview` / `html_render`, render the **Diff Guard Panel** inline!
+4. Call `plr_goal_close` (which automatically checks code staleness first and downgrades any obligation whose watched files drifted!) and report the exact closure outcome (`verified_conclusion`, `derived_contradiction`, `no_path`, or `honest_incomplete_checkpoint`) honestly.
 
 ---
 
@@ -130,6 +168,46 @@ Show a crisp live snapshot of where the project stands and what changed recently
 1. Call `plr_render_tree(project_id=<slug>, view="status")` (or pass `goal_id` if specified). Also emit this card at the end of a research round or checkpoint when summarizing progress.
 2. If running in T3 Code with `html_preview` / `html_render`, preview `html_path` with `html_preview` and render it inline via `html_render` using the exact `contentHeight`.
 3. On non-HTML hosts, call `brain_context_pack(project_id=<slug>, thread_id="auto", query="status")` and summarize in plain English with a link to `html_path`.
+
+---
+
+### 11. `/lattice-brain help` (Interactive Guide & Command Reference Box)
+Show an interactive overview card explaining everything LATTICE-BRAIN does (Obligation DAG & PLR, Hard NML walls, MCL-Lite & Portals, Memory/KG/Dreaming) plus filterable command reference and live store counts.
+
+1. Call `plr_render_tree(view="help")`.
+2. If running in T3 Code with `html_preview` / `html_render`, preview `html_path` with `html_preview` and render it inline via `html_render` using the exact `contentHeight`. Otherwise return a plain-English summary with a clickable link to `html_path`.
+
+---
+
+### 12. `/lattice-brain dream [scan | approve <id> | reject <id>]` (Idle Dreaming Review Panel)
+Scan completed goals, KG contradictions, and confirmed portals into proposal-only Idle Dreaming suggestions — and review/approve/reject them in a rich interactive panel without ever auto-mutating canonical memory.
+
+1. Call `memory_dream_review(action="scan"|"list"|"approve"|"reject", project_id=<slug>, proposal_id=<id>)`.
+2. **Always show the Dreaming Review Panel:** if running in T3 Code with `html_preview` / `html_render`, preview `html_path` with `html_preview` and render it inline via `html_render` using the exact `contentHeight`. Otherwise summarize pending proposals and include the clickable link to `html_path`.
+
+---
+
+### 13. `/lattice-brain check-diff [--staged]` (Hard NML + Multi-Language Claim-Truth Diff Guard Panel)
+Scan the current repository's `git diff` against every active Hard NML exclusion wall and run multi-language Claim-Truth checks (Python, TypeScript/JS, Go, Rust) across modified files.
+
+1. Call `plr_check_diff(project_id=<slug>, repo_path=<cwd>, staged=<bool>)`.
+2. **Always show the Diff Guard Panel:** preview `html_path` via `html_preview` and render inline via `html_render` (or summarize violations + link `html_path`), and list any Hard NML or Claim-Truth defects to fix before committing.
+
+---
+
+### 14. `/lattice-brain export` or `/lattice-brain audit` (Epistemic PR Audit & Portable Bundle Panel)
+Generate a GitHub PR-ready Markdown Epistemic Audit Summary (discharged obligations, unforgeable `server_executed` witnesses, Hard NML walls honored, LFL dead ends avoided) plus a shareable HTML Audit Panel and portable JSON bundle.
+
+1. Call `brain_export(project_id=<slug>, fmt="markdown", export_panel=True)`.
+2. Render `html_path` inline via `html_preview` + `html_render` (if supported) and provide the PR-ready Markdown summary.
+
+---
+
+### 15. `/lattice-brain diagnostics` (Host MCP Wiring & Semantic Embedding Panel)
+Inspect MCP host wiring (Codex, Grok, Cursor, Antigravity, Gemini CLI, Claude), live stdio MCP probe, offline semantic embedding backend (`local_onnx` / `ollama` / `local_hash`), and SQLite WAL health.
+
+1. Call `brain_diagnostics(run_mcp_probe=True, export_panel=True)`.
+2. Render `html_path` inline via `html_preview` + `html_render` (or summarize with link to `html_path`).
 
 ---
 

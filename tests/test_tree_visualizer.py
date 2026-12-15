@@ -438,6 +438,37 @@ def test_current_frontier_hud_and_memory_snapshot_views(tmp_path):
     assert "What Changed Recently" in upd_res["html"]
     assert len(upd_res["recent_activity"]) >= 2
 
+    # 2d. Help & Command Reference Card (`view="help"`)
+    help_res = _call_tool(
+        mcp,
+        "plr_render_tree",
+        {"view": "help", "include_html": True},
+    )
+    assert help_res["view"] == "help"
+    assert "What LATTICE-BRAIN Does" in help_res["html"]
+    assert "/lattice-brain status" in help_res["html"]
+    assert "/lattice-brain revise" in help_res["html"]
+    assert "/lattice-brain todo" in help_res["html"]
+    assert "/lattice-brain rules" in help_res["html"]
+    assert "/lattice-brain dream" in help_res["html"]
+    assert "/lattice-brain check-diff" in help_res["html"]
+    assert "/lattice-brain export" in help_res["html"]
+    assert "/lattice-brain diagnostics" in help_res["html"]
+    assert "/lattice-brain help" in help_res["html"]
+
+    # 2e. Goal Kickoff & Plan Card (`view="kickoff"`)
+    kick_res = _call_tool(
+        mcp,
+        "plr_render_tree",
+        {"project_id": "mem-only", "view": "kickoff", "actor": "antigravity", "include_html": True},
+    )
+    assert kick_res["view"] == "kickoff"
+    assert "Goal Compiled &amp; Ready" in kick_res["html"]
+    assert "Keep WAL size bounded under sustained load" in kick_res["html"]
+    assert "Passive checkpoint every 1000 pages" in kick_res["html"]
+    assert "Sustained write burst keeps WAL < 16MB" in kick_res["html"]
+    assert len(kick_res["frontier"]["plan_steps"]) == 1
+
     # 3. CLI `--view current` & `--view takeover` & `--view update` + HTTP `/current`, `/takeover`, `/update`, `/api/memory`
     runner = CliRunner()
     cli_cur = tmp_path / "cur.html"
@@ -479,10 +510,411 @@ def test_current_frontier_hud_and_memory_snapshot_views(tmp_path):
             assert "State Update" in ubody
             assert "What Changed Recently" in ubody
 
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/help", timeout=5) as r:
+            hbody = r.read().decode()
+            assert "What LATTICE-BRAIN Does" in hbody
+            assert "/lattice-brain takeover" in hbody
+
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/kickoff?project_id=mem-only&actor=codex", timeout=5) as r:
+            kbody = r.read().decode()
+            assert "Goal Compiled &amp; Ready" in kbody
+            assert "Execution Plan (Ordered Obligation DAG)" in kbody
+            assert "codex" in kbody
+
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/memory?project_id=mem-only", timeout=5) as r:
             mdata = json.loads(r.read().decode())
             assert mdata["memory"]["counts"]["active_memories"] == 1
             assert mdata["memory"]["counts"]["working_set_files"] == 1
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_plr_goal_revise_and_revision_diff_card(tmp_path):
+    """Verify structural `plr_goal_revise` preserves verified work, enforces walls/DAG, and renders Revision Diff Card."""
+    rt = BrainRuntime.for_paths(tmp_path / "b.db", tmp_path / "ws")
+    mcp = create_mcp_server(rt)
+
+    compiled = _call_tool(
+        mcp,
+        "plr_goal_compile",
+        {
+            "project_id": "rev-proj",
+            "thread_id": "t1",
+            "title": "Build event cache",
+            "goal_text": "Implement an in-memory LRU event cache with TTL expiration",
+            "binding_constraint": "engineering_representation",
+            "minimal_floor": "Thread-safe LRU get/set with deterministic TTL tests",
+            "cheapest_kill_test": "TTL expiry test under synthetic clock",
+            "obligations": [
+                {
+                    "ref": "o_lru",
+                    "title": "Implement core LRU eviction",
+                    "satisfaction": {
+                        "mode": "evidence",
+                        "evidence": {"witness_kind": "deterministic_test", "min_confidence": 0.8},
+                        "description": "LRU unit tests pass",
+                    },
+                    "falsification_condition": "Wrong key evicted",
+                },
+                {
+                    "ref": "o_ttl",
+                    "title": "Add per-key TTL expiration",
+                    "satisfaction": {
+                        "mode": "evidence",
+                        "evidence": {"witness_kind": "deterministic_test", "min_confidence": 0.8},
+                        "description": "Expired keys never returned",
+                    },
+                    "falsification_condition": "Stale key served after TTL",
+                },
+                {
+                    "ref": "o_json",
+                    "title": "Add JSON disk snapshot export",
+                    "satisfaction": {
+                        "mode": "evidence",
+                        "evidence": {"witness_kind": "deterministic_test", "min_confidence": 0.8},
+                        "description": "Snapshot round-trips",
+                    },
+                    "falsification_condition": "Corrupt snapshot",
+                },
+            ],
+            "edges": [
+                {"from_ref": "o_ttl", "to_ref": "o_lru", "edge_kind": "requires"},
+                {"from_ref": "o_json", "to_ref": "o_ttl", "edge_kind": "requires"},
+            ],
+            "nml_walls": [
+                {"severity": "hard", "statement": "Never block reads with a global write lock", "match_tokens": ["global write lock"]},
+                {"severity": "hard", "statement": "Avoid external Redis dependency", "match_tokens": ["redis"]},
+            ],
+            "actor": "antigravity",
+        },
+    )
+    gid = compiled["goal_id"]
+    oid_lru = compiled["obligations"]["o_lru"]
+    oid_ttl = compiled["obligations"]["o_ttl"]
+    oid_json = compiled["obligations"]["o_json"]
+    walls_before = rt.plr.get_goal_state(gid)["nml_walls"]
+    redis_wall = next(w["wall_id"] for w in walls_before if "Redis" in w["statement"])
+
+    # Discharge o_lru first so we verify revision preserves completed work!
+    _call_tool(
+        mcp,
+        "plr_witness_submit",
+        {
+            "goal_id": gid,
+            "obligation_id": oid_lru,
+            "witness_kind": "deterministic_test",
+            "verdict": "verified",
+            "confidence": 1.0,
+            "confidence_basis": "deterministic_compute",
+            "independence_group": "pytest_lru",
+            "source_artifact_id": "run_lru",
+            "payload": {"passed": 12},
+            "actor": "verifier",
+        },
+    )
+
+    # Structurally revise goal: update goal_text + cheapest_kill_test (keep minimal_floor unchanged!),
+    # update o_ttl, supersede o_json, add o_sqlite_wal, add new Hard NML wall, relax Redis wall
+    revised = _call_tool(
+        mcp,
+        "plr_goal_revise",
+        {
+            "goal_id": gid,
+            "reason": "Switch persistence from JSON files to SQLite WAL snapshots and enforce monotonic TTL clock",
+            "goal_text": "Implement an in-memory LRU event cache with TTL expiration and SQLite WAL persistence",
+            "cheapest_kill_test": "Crash-recovery test reloads unexpired entries from SQLite WAL in <50ms",
+            "add_obligations": [
+                {
+                    "ref": "o_sqlite_wal",
+                    "title": "Persist cache snapshots to SQLite WAL",
+                    "criticality": "critical",
+                    "rationale": "Replaces fragile JSON snapshots with crash-safe WAL persistence.",
+                    "satisfaction": {
+                        "mode": "evidence",
+                        "evidence": {"witness_kind": "deterministic_test", "min_confidence": 0.8},
+                        "description": "Crash-recovery test passes",
+                    },
+                    "falsification_condition": "Data loss on simulated crash",
+                }
+            ],
+            "update_obligations": [
+                {
+                    "obligation_id": oid_ttl,
+                    "title": "Add per-key TTL expiration with monotonic clock",
+                    "criticality": "critical",
+                }
+            ],
+            "supersede_obligation_ids": [oid_json],
+            "add_edges": [{"from_ref": "o_sqlite_wal", "to_ref": oid_ttl, "edge_kind": "requires"}],
+            "add_nml_walls": [
+                {"severity": "hard", "statement": "Never use wall-clock time.time() for TTL checks", "match_tokens": ["time.time"]}
+            ],
+            "deactivate_wall_ids": [redis_wall],
+            "actor": "antigravity",
+        },
+    )
+
+    assert revised["from_revision"] == 1
+    assert revised["to_revision"] == 2
+    diff = revised["revision_diff"]
+    assert "goal_text" in diff["fields_changed"]
+    assert "cheapest_kill_test" in diff["fields_changed"]
+    assert "minimal_floor" in diff["fields_unchanged"]
+    assert len(diff["added_obligations"]) == 1
+    assert len(diff["updated_obligations"]) == 1
+    assert len(diff["superseded_obligations"]) == 1
+    assert any(u["obligation_id"] == oid_lru and u["status"] == "discharged" for u in diff["unchanged_obligations"])
+    assert len(diff["added_walls"]) == 1
+    assert len(diff["deactivated_walls"]) == 1
+
+    # Render Revision Diff Card via MCP (`view="revise"`)
+    card = _call_tool(
+        mcp,
+        "plr_render_tree",
+        {"project_id": "rev-proj", "goal_id": gid, "view": "revise", "actor": "antigravity", "include_html": True},
+    )
+    assert card["view"] == "revise"
+    assert "Goal Revised" in card["html"]
+    assert "Switch persistence from JSON files to SQLite WAL" in card["html"]
+    assert "Persist cache snapshots to SQLite WAL" in card["html"]
+    assert "Never use wall-clock time.time() for TTL checks" in card["html"]
+    assert "UNCHANGED" in card["html"]
+    assert "SUPERSEDED" in card["html"]
+    assert "RELAXED" in card["html"]
+
+    # Verify HTTP `/revise`
+    srv = create_telemetry_server(rt, host="127.0.0.1", port=0)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/revise?project_id=rev-proj", timeout=5) as r:
+            rbody = r.read().decode()
+            assert "Goal Revised" in rbody
+            assert "Persist cache snapshots to SQLite WAL" in rbody
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_shared_project_todo_list_mcp_cli_http_and_context_pack(tmp_path):
+    """Verify shared user + agent project To-Do list across MCP, CLI, HTTP, context pack & HTML board."""
+    rt = BrainRuntime.for_paths(tmp_path / "b.db", tmp_path / "ws")
+    mcp = create_mcp_server(rt)
+
+    # User adds a high-priority task via MCP `project_todo`
+    r1 = _call_tool(
+        mcp,
+        "project_todo",
+        {
+            "project_id": "complex-app",
+            "action": "add",
+            "title": "Add rate limiting to public API",
+            "priority": "high",
+            "notes": "Token bucket per API key",
+            "added_by": "user",
+            "tags": ["api", "security"],
+            "include_html": True,
+        },
+    )
+    assert r1["counts"]["open"] == 1
+    assert r1["counts"]["user_added"] == 1
+    assert "Add rate limiting to public API" in r1["html"]
+
+    # Agent adds a discovered follow-up task
+    r2 = _call_tool(
+        mcp,
+        "project_todo",
+        {
+            "project_id": "complex-app",
+            "action": "add",
+            "title": "Write migration test for v2 schema",
+            "priority": "normal",
+            "added_by": "antigravity",
+        },
+    )
+    assert r2["counts"]["total"] == 2
+    assert r2["counts"]["agent_added"] == 1
+
+    # Start + complete by substring match (no need to type raw todo_id!)
+    r3 = _call_tool(
+        mcp,
+        "project_todo",
+        {"project_id": "complex-app", "action": "start", "todo_id": "rate limiting"},
+    )
+    assert r3["counts"]["in_progress"] == 1
+
+    # Context pack automatically surfaces open/in-progress project to-dos
+    pack = _call_tool(
+        mcp,
+        "brain_context_pack",
+        {"project_id": "complex-app", "thread_id": "t1", "query": "rate limiting"},
+    )
+    assert pack["open_todo_count"] == 2
+    assert "Project To-Do List" in pack["text"]
+    assert "Add rate limiting to public API" in pack["text"]
+
+    r4 = _call_tool(
+        mcp,
+        "project_todo",
+        {"project_id": "complex-app", "action": "done", "todo_id": "migration test"},
+    )
+    assert r4["counts"]["done"] == 1
+
+    # CLI `braind todo` add + list
+    runner = CliRunner()
+    cli_out = tmp_path / "todo_board.html"
+    r_cli = runner.invoke(
+        cli_app,
+        ["todo", "Document deployment rollback steps", "--project", "complex-app", "--priority", "urgent", "--out", str(cli_out)],
+        env={"LATTICE_BRAIN_DB": str(tmp_path / "b.db")},
+    )
+    assert r_cli.exit_code == 0, r_cli.stdout
+    assert cli_out.exists()
+    assert "Document deployment rollback steps" in cli_out.read_text(encoding="utf-8")
+
+    # HTTP `/todo`, `/api/todo` (GET + POST)
+    srv = create_telemetry_server(rt, host="127.0.0.1", port=0)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/todo?project_id=complex-app", timeout=5) as r:
+            body = r.read().decode()
+            assert "Project To-Do List" in body
+            assert "Document deployment rollback steps" in body
+
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/todo?project_id=complex-app", timeout=5) as r:
+            data = json.loads(r.read().decode())
+            assert data["counts"]["total"] == 3
+            assert data["counts"]["done"] == 1
+
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/todo",
+            data=json.dumps({"action": "add", "project_id": "complex-app", "title": "Add Prometheus metrics", "added_by": "claude"}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as r:
+            added = json.loads(r.read().decode())
+            assert added["title"] == "Add Prometheus metrics"
+            assert added["added_by"] == "claude"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_master_rules_hard_floor_injection_and_conversational_removal(tmp_path):
+    """Verify Master Rules inject into every context pack Hard Floor and support removal by #number or phrase."""
+    rt = BrainRuntime.for_paths(tmp_path / "b.db", tmp_path / "ws")
+    mcp = create_mcp_server(rt)
+
+    # Add global + project master rules
+    r1 = _call_tool(
+        mcp,
+        "master_rules",
+        {
+            "action": "add",
+            "statement": "Never silently mock or skip failing tests",
+            "scope": "global",
+            "enforcement": "avoid",
+            "category": "verification",
+            "include_html": True,
+        },
+    )
+    assert r1["counts"]["total_active"] == 1
+    assert r1["counts"]["global"] == 1
+    assert "Never silently mock or skip failing tests" in r1["html"]
+
+    r2 = _call_tool(
+        mcp,
+        "master_rules",
+        {
+            "action": "add",
+            "statement": "Always explain tradeoffs before adding external dependencies",
+            "scope": "global",
+            "enforcement": "must",
+            "category": "architecture",
+        },
+    )
+    assert r2["counts"]["total_active"] == 2
+
+    r3 = _call_tool(
+        mcp,
+        "master_rules",
+        {
+            "action": "add",
+            "statement": "Keep all public API responses strictly backward-compatible",
+            "scope": "project",
+            "project_id": "proj-alpha",
+            "enforcement": "must",
+        },
+    )
+    assert r3["counts"]["total_active"] == 3
+    assert r3["counts"]["project"] == 1
+
+    # Hard Floor injection into `brain_context_pack` on ANY project (global rules everywhere; project rules scoped)
+    pack_alpha = _call_tool(
+        mcp,
+        "brain_context_pack",
+        {"project_id": "proj-alpha", "thread_id": "t1", "query": "start goal"},
+    )
+    assert pack_alpha["master_rule_count"] == 3
+    assert "MASTER RULES (FOLLOW FOR EVERY GOAL)" in pack_alpha["text"]
+    assert "Always explain tradeoffs before adding external dependencies" in pack_alpha["text"]
+    assert "Keep all public API responses strictly backward-compatible" in pack_alpha["text"]
+
+    pack_other = _call_tool(
+        mcp,
+        "brain_context_pack",
+        {"project_id": "proj-beta", "thread_id": "t2", "query": "start goal"},
+    )
+    assert pack_other["master_rule_count"] == 2
+    assert "Never silently mock or skip failing tests" in pack_other["text"]
+    assert "backward-compatible" not in pack_other["text"]
+
+    # Conversational removal by `#1` (global MUST rule) and by phrase ("silently mock")
+    rem1 = _call_tool(
+        mcp,
+        "master_rules",
+        {"action": "remove", "rule_id": "#1", "project_id": "proj-alpha"},
+    )
+    assert rem1["counts"]["total_active"] == 2
+    assert rem1["counts"]["removed"] == 1
+
+    rem2 = _call_tool(
+        mcp,
+        "master_rules",
+        {"action": "remove", "rule_id": "silently mock", "project_id": "proj-alpha"},
+    )
+    assert rem2["counts"]["total_active"] == 1
+
+    # CLI `braind rules` add + list + HTTP `/rules` & `/api/rules`
+    runner = CliRunner()
+    cli_out = tmp_path / "rules.html"
+    r_cli = runner.invoke(
+        cli_app,
+        ["rules", "Prefer small focused diffs over sweeping refactors", "--enforcement", "prefer", "--out", str(cli_out)],
+        env={"LATTICE_BRAIN_DB": str(tmp_path / "b.db")},
+    )
+    assert r_cli.exit_code == 0, r_cli.stdout
+    assert cli_out.exists()
+    assert "Prefer small focused diffs" in cli_out.read_text(encoding="utf-8")
+
+    srv = create_telemetry_server(rt, host="127.0.0.1", port=0)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/rules?project_id=proj-alpha", timeout=5) as r:
+            body = r.read().decode()
+            assert "Master Agent Rules" in body
+            assert "Prefer small focused diffs" in body
+
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/rules?project_id=proj-alpha", timeout=5) as r:
+            data = json.loads(r.read().decode())
+            assert data["counts"]["total_active"] == 2
     finally:
         srv.shutdown()
         srv.server_close()

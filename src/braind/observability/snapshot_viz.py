@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any
 
 from braind.db.store import BrainStore
+from braind.memory.rules import MasterRulesStore
+from braind.memory.todos import TodoStore
 from braind.memory.working_set import WorkingSetManager
 from braind.observability.tree_viz import (
     _OPERATOR_MEANINGS,
@@ -314,7 +316,33 @@ def _load_recent_activity(
                 }
             )
         elif et == "goal_compiled":
-            if pl.get("action") == "obligation_refined":
+            if pl.get("action") == "goal_revised":
+                f_rev = pl.get("from_revision", "")
+                t_rev = pl.get("to_revision", "")
+                parts = []
+                if pl.get("added_obligations"):
+                    parts.append(f"+{len(pl['added_obligations'])} step(s)")
+                if pl.get("updated_obligations"):
+                    parts.append(f"~{len(pl['updated_obligations'])} updated")
+                if pl.get("superseded_obligations"):
+                    parts.append(f"-{len(pl['superseded_obligations'])} superseded")
+                if pl.get("added_walls"):
+                    parts.append(f"+{len(pl['added_walls'])} wall(s)")
+                if pl.get("fields_changed"):
+                    parts.append(f"{len(pl['fields_changed'])} goal field(s)")
+                summary = ", ".join(parts) or "metadata updated"
+                reason = _truncate(str(pl.get("reason") or ""), 80)
+                items.append(
+                    {
+                        "seq": r["seq"],
+                        "kind": "warn",
+                        "tag": f"revised r{f_rev}->{t_rev}",
+                        "actor": r["actor"],
+                        "at": r["created_at"],
+                        "text": f"Revised goal ({summary})" + (f": {reason}" if reason else ""),
+                    }
+                )
+            elif pl.get("action") == "obligation_refined":
                 rev = pl.get("goal_revision", "")
                 added = len(pl.get("added_obligations") or {})
                 reason = _truncate(str(pl.get("reason") or ""), 85)
@@ -454,6 +482,7 @@ def build_current_snapshot_data(
         "goal": None,
         "progress": {"discharged": 0, "total": 0, "percent": 0},
         "open_obligations": [],
+        "plan_steps": [],
         "pml_branches": [],
         "hard_walls": [],
         "recent_lfl": [],
@@ -469,6 +498,16 @@ def build_current_snapshot_data(
                 dict(r)
                 for r in conn.execute(
                     "SELECT * FROM obligations WHERE goal_id = ? ORDER BY created_at ASC, obligation_id ASC",
+                    (gid,),
+                ).fetchall()
+            ]
+            obl_edges = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT from_id, to_id, edge_kind FROM obligation_edges
+                    WHERE from_id IN (SELECT obligation_id FROM obligations WHERE goal_id = ?)
+                    """,
                     (gid,),
                 ).fetchall()
             ]
@@ -511,18 +550,85 @@ def build_current_snapshot_data(
 
         refine_reason: dict[str, str] = {}
         last_actor = "agent"
+        latest_revision: dict[str, Any] | None = None
         for evt in events:
             if evt.get("actor"):
                 last_actor = evt["actor"]
-            if evt["event_type"] == "goal_compiled" and evt["payload"].get("action") == "obligation_refined":
-                reason = str(evt["payload"].get("reason") or "").strip()
-                if reason:
-                    for oid in (evt["payload"].get("added_obligations") or {}).values():
-                        refine_reason[oid] = reason
+            if evt["event_type"] == "goal_compiled":
+                act = evt["payload"].get("action")
+                if act == "obligation_refined":
+                    reason = str(evt["payload"].get("reason") or "").strip()
+                    if reason:
+                        for oid in (evt["payload"].get("added_obligations") or {}).values():
+                            refine_reason[oid] = reason
+                elif act == "goal_revised":
+                    latest_revision = {
+                        **evt["payload"],
+                        "actor": evt["actor"],
+                        "created_at": evt["created_at"],
+                    }
 
         discharged_n = sum(1 for o in obligations if o["status"] == "discharged")
         total_n = len(obligations)
         pct = int(round((discharged_n / total_n) * 100)) if total_n else 0
+
+        # Build topologically ordered execution plan steps from obligations + DAG edges
+        prereqs_by_obl: dict[str, list[str]] = {}
+        for e in obl_edges:
+            if e["edge_kind"] == "requires":
+                # `from_id` requires `to_id` -> `to_id` must execute before `from_id`
+                prereqs_by_obl.setdefault(e["from_id"], []).append(e["to_id"])
+            elif e["edge_kind"] in ("precedes", "refines"):
+                # `from_id` precedes/refines `to_id` -> `from_id` executes before `to_id`
+                prereqs_by_obl.setdefault(e["to_id"], []).append(e["from_id"])
+
+        depth_memo: dict[str, int] = {}
+
+        def _plan_depth(oid: str, visiting: set[str] | None = None) -> int:
+            if oid in depth_memo:
+                return depth_memo[oid]
+            vis = visiting or set()
+            if oid in vis:
+                return 0
+            vis.add(oid)
+            ps = prereqs_by_obl.get(oid, [])
+            d = 0 if not ps else 1 + max(_plan_depth(p, vis) for p in ps)
+            depth_memo[oid] = d
+            return d
+
+        ordered_obls = sorted(
+            obligations,
+            key=lambda o: (_plan_depth(o["obligation_id"]), o["created_at"], o["obligation_id"]),
+        )
+        step_num_by_obl = {o["obligation_id"]: idx + 1 for idx, o in enumerate(ordered_obls)}
+        plan_steps: list[dict[str, Any]] = []
+        for idx, o in enumerate(ordered_obls, start=1):
+            sat = {}
+            try:
+                sat = json.loads(o["satisfaction_spec_json"])
+            except (ValueError, TypeError):
+                sat = {}
+            ev_req = sat.get("evidence") or {}
+            deps = sorted(
+                {step_num_by_obl[p] for p in prereqs_by_obl.get(o["obligation_id"], []) if p in step_num_by_obl and step_num_by_obl[p] != idx}
+            )
+            plan_steps.append(
+                {
+                    "step_num": idx,
+                    "obligation_id": o["obligation_id"],
+                    "title": o["title"],
+                    "kind": o["kind"],
+                    "criticality": o["criticality"],
+                    "status": o["status"],
+                    "proof_status": o["proof_status"],
+                    "confidence": float(o["confidence"]),
+                    "depends_on": deps,
+                    "rationale": str(o.get("rationale") or "").strip() or refine_reason.get(o["obligation_id"], ""),
+                    "satisfaction_desc": str(sat.get("description") or "").strip(),
+                    "witness_kind": str(ev_req.get("witness_kind") or sat.get("mode") or "evidence"),
+                    "falsification_condition": o["falsification_condition"],
+                }
+            )
 
         open_obls = []
         recent_discharged = []
@@ -647,6 +753,7 @@ def build_current_snapshot_data(
             },
             "progress": {"discharged": discharged_n, "total": total_n, "percent": pct},
             "open_obligations": open_obls,
+            "plan_steps": plan_steps,
             "recent_discharged": sorted(recent_discharged, key=lambda x: x["updated_at"], reverse=True)[:5],
             "pml_branches": pml_list[:6],
             "hard_walls": [
@@ -663,6 +770,7 @@ def build_current_snapshot_data(
             "portals": portal_list,
             "next_intervention": next_int if isinstance(next_int, dict) else None,
             "mcl_steering": mcl_steer,
+            "latest_revision": latest_revision,
         }
 
     memory = _load_memory_snapshot(store, working_set, project_id=pid if pid != "global" else None, thread_id=tid)
@@ -2433,6 +2541,2069 @@ if (MC.kg_active > 0) footChips.appendChild(el("span", "pill ok", `${{MC.kg_acti
 """
 
 
+def render_help_card_html(store: BrainStore) -> str:
+    """Render an interactive Help & Command Reference box explaining LATTICE-BRAIN."""
+    counts = store.summary_counts()
+    total_goals = sum(counts.get("goals", {}).values())
+    active_goals = int(counts.get("goals", {}).get("active", 0)) + int(counts.get("goals", {}).get("paused", 0))
+    hard_walls = int(counts.get("active_nml_walls", {}).get("hard", 0))
+    active_mems = int(counts.get("memory_items", {}).get("active", 0))
+    kg_active = int(counts.get("kg_edges", {}).get("active", 0))
+    portals_total = sum(counts.get("portals", {}).values())
+    dreams_pending = int(counts.get("dream_proposals", {}).get("pending", 0))
+
+    payload = {
+        "schema_version": counts.get("schema_version", "1.1.0"),
+        "stats": {
+            "goals": total_goals,
+            "active_goals": active_goals,
+            "hard_walls": hard_walls,
+            "memories": active_mems,
+            "kg_active": kg_active,
+            "portals": portals_total,
+            "dreams_pending": dreams_pending,
+            "events": int(counts.get("run_events_total", 0)),
+        },
+        "pillars": [
+            {
+                "title": "Obligation DAG & PLR",
+                "tag": "Reasoning",
+                "tone": "info",
+                "desc": "Compiles goals into ordered sub-obligations, tracks PML hypotheses with selection rationales (why each idea was chosen), and archives refuted paths in LFL so they are never repeated.",
+            },
+            {
+                "title": "Hard NML & Diff Guard",
+                "tag": "Guardrails",
+                "tone": "warn",
+                "desc": "Pre-filters impossible or forbidden paths before scoring and checks git diffs (check-diff / pre-commit hook) plus multi-language Claim-Truth & code staleness automatically.",
+            },
+            {
+                "title": "MCL-Lite, Portals & Unforgeable Gate",
+                "tag": "Meta-Control",
+                "tone": "portal",
+                "desc": "Steers away from stagnant operators, validates cross-domain analogies via independent supports, runs server-executed verification (verify-cmd), and enforces the honest 0.80 Publish Gate.",
+            },
+            {
+                "title": "Memory, KG, Dreaming & Portability",
+                "tag": "Persistence",
+                "tone": "ok",
+                "desc": "Combines Markdown Working Sets, 4-tier scoped memory + verbatim bookmarks, Bi-Temporal KG facts, interactive Dream review, and signed/portable project audit bundles.",
+            },
+        ],
+        "commands": [
+            {
+                "cmd": "/lattice-brain  |  goal <desc>",
+                "group": "workflow",
+                "badge": "Start",
+                "tone": "info",
+                "desc": "Interactive 2–4 question setup; locks hard boundaries, compiles the obligation DAG, renders a Goal Kickoff & Plan Card, and starts work.",
+            },
+            {
+                "cmd": "/lattice-brain revise <changes>",
+                "group": "workflow",
+                "badge": "Revise",
+                "tone": "warn",
+                "desc": "Structurally revises the active goal (adds/updates/supersedes obligations, adjusts floor/kill-test/walls) while preserving verified work, then displays a Revision Diff Card showing what is new vs unchanged.",
+            },
+            {
+                "cmd": "/lattice-brain todo [item | done <item>]",
+                "group": "workflow",
+                "badge": "To-Do",
+                "tone": "ok",
+                "desc": "Shows the shared project To-Do Board (user + agent tasks) or adds/completes items so complex multi-step projects stay organized across threads.",
+            },
+            {
+                "cmd": "/lattice-brain rules  |  rule <new rule>",
+                "group": "workflow",
+                "badge": "Rules",
+                "tone": "warn",
+                "desc": "Shows or adds standing Master Rules injected into every goal's Hard Floor across all models; ask in chat to remove any rule by number or phrase.",
+            },
+            {
+                "cmd": "/lattice-brain research <problem>",
+                "group": "workflow",
+                "badge": "Ratchet",
+                "tone": "info",
+                "desc": "Multi-round iterative ratchet loop for open/hard problems: refines obligations mid-flight, locks walls, kills dead ends to LFL.",
+            },
+            {
+                "cmd": "/lattice-brain debug <symptom>",
+                "group": "workflow",
+                "badge": "Anti-Loop",
+                "tone": "err",
+                "desc": "Compiles cheapest deterministic repro kill-test first, isolates root cause, and logs every falsified guess to LFL.",
+            },
+            {
+                "cmd": "/lattice-brain handoff",
+                "group": "handoff",
+                "badge": "Save",
+                "tone": "warn",
+                "desc": "Packages walls, LFL dead ends, Working Set decisions, and the exact next_intervention checkpoint for another model or later session.",
+            },
+            {
+                "cmd": "/lattice-brain takeover [project]",
+                "group": "handoff",
+                "badge": "Resume",
+                "tone": "ok",
+                "desc": "Auto-ingests project state in a brand-new thread/provider, renders a Takeover Ingestion Card, and immediately resumes work.",
+            },
+            {
+                "cmd": "/lattice-brain status [project]",
+                "group": "visuals",
+                "badge": "Pulse",
+                "tone": "info",
+                "desc": "Renders the live State Update Card: recent activity feed, latest verified wins, current blocker, next intervention, and MCL steering.",
+            },
+            {
+                "cmd": "/lattice-brain tree [project]",
+                "group": "visuals",
+                "badge": "Scrubber",
+                "tone": "portal",
+                "desc": "Full 4-column interactive Reasoning Tree-Grid + timeline scrubber showing every hypothesis, why it was chosen, kill-tests, and audits.",
+            },
+            {
+                "cmd": "/lattice-brain tree current [project]",
+                "group": "visuals",
+                "badge": "Cockpit",
+                "tone": "info",
+                "desc": "Focused Live Frontier HUD (open obligations, MCL steering, PML candidates, guarding walls/LFL) with a 1-click Memory Snapshot tab.",
+            },
+            {
+                "cmd": "/lattice-brain memory [project]",
+                "group": "visuals",
+                "badge": "Memory",
+                "tone": "ok",
+                "desc": "Current Memory Snapshot: Working Set files, Scoped Memories & Bookmarks, Bi-Temporal KG facts, and pending Dream proposals.",
+            },
+            {
+                "cmd": "/lattice-brain dream [project]",
+                "group": "steering",
+                "badge": "Dream",
+                "tone": "portal",
+                "desc": "Scans for reusable patterns/consolidations and opens the interactive Dream Review board to approve or reject proposals.",
+            },
+            {
+                "cmd": "/lattice-brain check-diff",
+                "group": "steering",
+                "badge": "Guard",
+                "tone": "warn",
+                "desc": "Audits your git diff against active Hard NML walls and multi-language Claim-Truth checks (Python, TS/JS, Go, Rust) with a Diff Guard panel.",
+            },
+            {
+                "cmd": "/lattice-brain reflect",
+                "group": "steering",
+                "badge": "MCL",
+                "tone": "portal",
+                "desc": "Runs MCL-Lite reflection over trajectory & failure signatures to stop repeating stagnant operators and steer the next hypothesis.",
+            },
+            {
+                "cmd": "/lattice-brain portal <A> -> <B>",
+                "group": "steering",
+                "badge": "Analogy",
+                "tone": "portal",
+                "desc": "Validates cross-domain structural isomorphisms (independent supports n_ind, hardness H) and transports candidate claims safely.",
+            },
+            {
+                "cmd": "/lattice-brain verify",
+                "group": "steering",
+                "badge": "Gate",
+                "tone": "ok",
+                "desc": "Runs Claim-Truth lint, server-executed verification + code staleness fingerprints, and evaluates the honest 0.80 Publish Gate.",
+            },
+            {
+                "cmd": "/lattice-brain export [project]",
+                "group": "visuals",
+                "badge": "Audit",
+                "tone": "ok",
+                "desc": "Exports a portable project bundle + Epistemic PR Audit panel (verified obligations, walls, witnesses, copyable PR Markdown).",
+            },
+            {
+                "cmd": "/lattice-brain diagnostics",
+                "group": "visuals",
+                "badge": "Health",
+                "tone": "info",
+                "desc": "Shows Host MCP wiring status, active offline/API embedding backend, and SQLite store diagnostics panel.",
+            },
+            {
+                "cmd": "/lattice-brain help",
+                "group": "visuals",
+                "badge": "Guide",
+                "tone": "info",
+                "desc": "Shows this interactive LATTICE-BRAIN architecture & command reference card.",
+            },
+        ],
+    }
+    payload_json = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>LATTICE-BRAIN Help &amp; Command Reference</title>
+<style>
+  *, *::before, *::after {{ box-sizing: border-box; }}
+  html, body {{
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+    color: var(--foreground, #f4f4f5);
+    background: transparent;
+  }}
+  .shell {{
+    width: 100%;
+    background: var(--card, #18181b);
+    border: 1px solid var(--border, #27272a);
+    border-top: 3px solid var(--primary, #3b82f6);
+    border-radius: var(--radius, 10px);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 13px;
+  }}
+  .hdr-top {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }}
+  .kicker {{
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--primary, #3b82f6);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }}
+  .dot {{
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--primary, #3b82f6);
+    display: inline-block;
+  }}
+  .subtitle {{
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--muted-foreground, #a1a1aa);
+    margin: 4px 0 0 0;
+  }}
+  .chips {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    align-items: center;
+  }}
+  .pill {{
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 10px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border, #3f3f46);
+    background: var(--secondary, #27272a);
+    color: var(--foreground, #f4f4f5);
+    white-space: nowrap;
+  }}
+  .pill.ok {{ border-color: var(--success, #22c55e); color: var(--success, #22c55e); }}
+  .pill.warn {{ border-color: var(--warning, #f59e0b); color: var(--warning, #f59e0b); background: var(--warning-surface, var(--secondary, #27272a)); }}
+  .pill.err {{ border-color: var(--destructive, #ef4444); color: var(--destructive, #ef4444); background: var(--destructive-surface, var(--secondary, #27272a)); }}
+  .pill.info {{ border-color: var(--info, #3b82f6); color: var(--info, #3b82f6); }}
+  .pill.portal {{ border-color: var(--chart-4, var(--info, #a855f7)); color: var(--chart-4, var(--info, #a855f7)); }}
+  .sec-hdr {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+  }}
+  .sec-title {{
+    font-size: 10.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted-foreground, #a1a1aa);
+  }}
+  .pillars {{
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 9px;
+  }}
+  .pillar {{
+    background: var(--secondary, #27272a);
+    border: 1px solid var(--border, #3f3f46);
+    border-radius: calc(var(--radius, 10px) - 3px);
+    padding: 10px 11px;
+  }}
+  .pillar.info {{ border-left: 3px solid var(--info, #3b82f6); }}
+  .pillar.warn {{ border-left: 3px solid var(--warning, #f59e0b); }}
+  .pillar.portal {{ border-left: 3px solid var(--chart-4, var(--info, #a855f7)); }}
+  .pillar.ok {{ border-left: 3px solid var(--success, #22c55e); }}
+  .pillar-top {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 4px;
+  }}
+  .pillar-title {{
+    font-size: 12px;
+    font-weight: 600;
+  }}
+  .pillar-desc {{
+    margin: 0;
+    font-size: 11.5px;
+    line-height: 1.42;
+    color: var(--muted-foreground, #a1a1aa);
+  }}
+  .tabs {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }}
+  button {{
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--foreground, #f4f4f5);
+    background: var(--secondary, #27272a);
+    border: 1px solid var(--border, #3f3f46);
+    border-radius: calc(var(--radius, 10px) - 3px);
+    padding: 3px 9px;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+  }}
+  button:hover {{ border-color: var(--ring, #3b82f6); }}
+  button.active {{
+    background: var(--accent-surface, var(--secondary, #27272a));
+    border-color: var(--accent, var(--ring, #3b82f6));
+    color: var(--foreground, #f4f4f5);
+    font-weight: 600;
+  }}
+  .cmd-list {{
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }}
+  .cmd-row {{
+    background: var(--secondary, #27272a);
+    border: 1px solid var(--border, #3f3f46);
+    border-radius: calc(var(--radius, 10px) - 3px);
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }}
+  .cmd-top {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }}
+  .cmd-code {{
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--foreground, #f4f4f5);
+  }}
+  .cmd-desc {{
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--muted-foreground, #a1a1aa);
+  }}
+  .foot {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 9px;
+    border-top: 1px solid var(--border, #27272a);
+    font-size: 11px;
+    color: var(--muted-foreground, #a1a1aa);
+  }}
+  code.cli {{
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 10.5px;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: var(--code-background, var(--secondary, #111114));
+    border: 1px solid var(--border, #3f3f46);
+    color: var(--foreground, #f4f4f5);
+  }}
+  @media (max-width: 600px) {{
+    .pillars {{ grid-template-columns: 1fr; }}
+  }}
+</style>
+</head>
+<body>
+<div class="shell">
+  <div>
+    <div class="hdr-top">
+      <span class="kicker"><span class="dot"></span>LATTICE-BRAIN · Guide &amp; Commands</span>
+      <div class="chips" id="liveStats"></div>
+    </div>
+    <p class="subtitle">Persistent reasoning DAG, Hard NML guardrails, MCL-Lite steering, cross-model handoff, and scoped memory — zero MCP jargon required.</p>
+  </div>
+
+  <div>
+    <div class="sec-hdr">
+      <span class="sec-title">What LATTICE-BRAIN Does</span>
+    </div>
+    <div class="pillars" id="pillarsGrid"></div>
+  </div>
+
+  <div>
+    <div class="sec-hdr">
+      <span class="sec-title">Slash Commands (/lattice-brain ...)</span>
+      <div class="tabs" id="groupTabs">
+        <button data-group="all" class="active">All (20)</button>
+        <button data-group="workflow">Workflow</button>
+        <button data-group="handoff">Handoff</button>
+        <button data-group="visuals">Visuals</button>
+        <button data-group="steering">Steering &amp; Audit</button>
+      </div>
+    </div>
+    <div class="cmd-list" id="cmdList"></div>
+  </div>
+
+  <div class="foot">
+    <div class="chips">
+      <span>CLI:</span>
+      <code class="cli">braind status</code>
+      <code class="cli">braind render-tree --view status|tree|current|memory|kickoff|revise|todo|rules|help</code>
+      <code class="cli">braind serve-events</code>
+    </div>
+    <span id="verTag"></span>
+  </div>
+</div>
+
+<script>
+const H = {payload_json};
+let activeGroup = "all";
+
+function el(tag, cls, text) {{
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined && text !== null) n.textContent = String(text);
+  return n;
+}}
+
+const st = H.stats;
+const liveStats = document.getElementById("liveStats");
+[
+  [`${{st.goals}} goals`, "info"],
+  [`${{st.hard_walls}} hard walls`, "warn"],
+  [`${{st.kg_active}} KG · ${{st.memories}} mem`, "ok"],
+  [`${{st.portals}} portals`, "portal"],
+].forEach(([txt, cls]) => liveStats.appendChild(el("span", `pill ${{cls}}`, txt)));
+
+document.getElementById("verTag").textContent = `schema v${{H.schema_version}} · ${{st.events}} events`;
+
+const pg = document.getElementById("pillarsGrid");
+H.pillars.forEach(p => {{
+  const card = el("div", `pillar ${{p.tone}}`);
+  const top = el("div", "pillar-top");
+  top.appendChild(el("span", "pillar-title", p.title));
+  top.appendChild(el("span", `pill ${{p.tone}}`, p.tag));
+  card.appendChild(top);
+  card.appendChild(el("p", "pillar-desc", p.desc));
+  pg.appendChild(card);
+}});
+
+function renderCommands() {{
+  const list = document.getElementById("cmdList");
+  list.innerHTML = "";
+  H.commands
+    .filter(c => activeGroup === "all" || c.group === activeGroup)
+    .forEach(c => {{
+      const row = el("div", "cmd-row");
+      const top = el("div", "cmd-top");
+      top.appendChild(el("span", "cmd-code", c.cmd));
+      top.appendChild(el("span", `pill ${{c.tone}}`, c.badge));
+      row.appendChild(top);
+      row.appendChild(el("div", "cmd-desc", c.desc));
+      list.appendChild(row);
+    }});
+}}
+
+document.querySelectorAll("#groupTabs button").forEach(btn => {{
+  btn.addEventListener("click", () => {{
+    activeGroup = btn.dataset.group;
+    document.querySelectorAll("#groupTabs button").forEach(b => b.classList.toggle("active", b === btn));
+    renderCommands();
+  }});
+}});
+
+renderCommands();
+</script>
+</body>
+</html>
+"""
+
+
+def export_help_card(
+    store: BrainStore,
+    *,
+    output_path: str | Path | None = None,
+    include_html: bool = False,
+) -> dict[str, Any]:
+    """Generate and persist the interactive LATTICE-BRAIN Help & Command Reference Card."""
+    html = render_help_card_html(store)
+    if output_path is not None:
+        out = Path(output_path).expanduser().resolve()
+    else:
+        out = (store.db_path.parent / "visuals" / "lattice_brain_help.html").resolve()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(html, encoding="utf-8")
+
+    counts = store.summary_counts()
+    result: dict[str, Any] = {
+        "view": "help",
+        "project_id": "global",
+        "goal_id": None,
+        "goal_title": "LATTICE-BRAIN Help & Command Reference",
+        "goal_status": "help",
+        "html_path": str(out),
+        "summary": counts,
+    }
+    if include_html:
+        result["html"] = html
+    return result
+
+
+def render_goal_kickoff_card_html(
+    data: dict[str, Any],
+    *,
+    actor: str = "",
+    is_revision: bool = False,
+) -> str:
+    """Render a Goal Kickoff & Execution Plan Card (or Revision Diff Card when `is_revision=True`)."""
+    f = data["frontier"]
+    m = data["memory"]
+    g = f.get("goal") or {}
+    rev_diff = f.get("latest_revision") if is_revision else None
+    payload = {
+        "project_id": data["project_id"],
+        "goal_id": data["goal_id"],
+        "goal_title": data["goal_title"],
+        "actor": (actor or "").strip() or (rev_diff or {}).get("actor") or g.get("last_actor") or "agent",
+        "is_revision": bool(is_revision),
+        "revision_diff": rev_diff,
+        "goal": g,
+        "progress": f["progress"],
+        "plan_steps": f.get("plan_steps") or [],
+        "hard_walls": f.get("hard_walls") or [],
+        "portals": f.get("portals") or [],
+        "memory": {
+            "counts": m["counts"],
+            "ws_names": [f"{w['scope']}/{w['filename']}" for w in m["working_set"]],
+            "bookmarks": [x["title"] for x in m["memories"] if x["is_bookmark"]][:3],
+        },
+    }
+    payload_json = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+    title_esc = (
+        str(data["goal_title"])
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+    doc_title = f"LATTICE-BRAIN Goal Revised — {title_esc}" if is_revision else f"LATTICE-BRAIN Goal Kickoff — {title_esc}"
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>{doc_title}</title>
+<style>
+  *, *::before, *::after {{ box-sizing: border-box; }}
+  html, body {{
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+    color: var(--foreground, #f4f4f5);
+    background: transparent;
+  }}
+  .shell {{
+    width: 100%;
+    background: var(--card, #18181b);
+    border: 1px solid var(--border, #27272a);
+    border-top: 3px solid var(--primary, #3b82f6);
+    border-radius: var(--radius, 10px);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }}
+  .shell.is-rev {{ border-top-color: var(--warning, #f59e0b); }}
+  .kicker-row {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }}
+  .kicker-left {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }}
+  .kicker {{
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--primary, #3b82f6);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }}
+  .shell.is-rev .kicker {{ color: var(--warning, #f59e0b); }}
+  .dot {{
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: currentColor;
+    display: inline-block;
+  }}
+  .title {{
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.3;
+    margin-top: 5px;
+  }}
+  .rev-banner {{
+    background: var(--warning-surface, var(--secondary, #27272a));
+    border: 1px solid var(--warning, #f59e0b);
+    border-left: 3px solid var(--warning, #f59e0b);
+    border-radius: calc(var(--radius, 10px) - 3px);
+    padding: 9px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }}
+  .rev-banner.hidden {{ display: none; }}
+  .understood-box {{
+    background: var(--accent-surface, var(--secondary, #27272a));
+    border: 1px solid var(--border, #3f3f46);
+    border-left: 3px solid var(--primary, #3b82f6);
+    border-radius: calc(var(--radius, 10px) - 3px);
+    padding: 10px 12px;
+  }}
+  .lbl-row {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 4px;
+  }}
+  .lbl {{
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--primary, #3b82f6);
+  }}
+  .lbl.muted {{ color: var(--muted-foreground, #a1a1aa); }}
+  .lbl.warn {{ color: var(--warning, #f59e0b); }}
+  .understood-text {{
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.48;
+    color: var(--foreground, #f4f4f5);
+  }}
+  .was-line {{
+    margin-top: 4px;
+    font-size: 11px;
+    line-height: 1.38;
+    color: var(--muted-foreground, #a1a1aa);
+    text-decoration: line-through;
+    opacity: 0.82;
+  }}
+  .pill {{
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 10px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border, #3f3f46);
+    background: var(--secondary, #27272a);
+    color: var(--foreground, #f4f4f5);
+    white-space: nowrap;
+  }}
+  .pill.ok {{ border-color: var(--success, #22c55e); color: var(--success, #22c55e); }}
+  .pill.warn {{ border-color: var(--warning, #f59e0b); color: var(--warning, #f59e0b); background: var(--warning-surface, var(--secondary, #27272a)); }}
+  .pill.err {{ border-color: var(--destructive, #ef4444); color: var(--destructive, #ef4444); background: var(--destructive-surface, var(--secondary, #27272a)); }}
+  .pill.info {{ border-color: var(--info, #3b82f6); color: var(--info, #3b82f6); }}
+  .pill.portal {{ border-color: var(--chart-4, var(--info, #a855f7)); color: var(--chart-4, var(--info, #a855f7)); }}
+  .pill.same {{ color: var(--muted-foreground, #a1a1aa); opacity: 0.85; }}
+  .grid-2 {{
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }}
+  .anchor-card {{
+    background: var(--secondary, #27272a);
+    border: 1px solid var(--border, #3f3f46);
+    border-radius: calc(var(--radius, 10px) - 3px);
+    padding: 10px 11px;
+  }}
+  .anchor-card.floor {{ border-left: 3px solid var(--success, #22c55e); }}
+  .anchor-card.kill {{ border-left: 3px solid var(--destructive, #ef4444); }}
+  .anchor-text {{
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.44;
+    color: var(--foreground, #f4f4f5);
+  }}
+  .plan-box {{
+    background: var(--secondary, #27272a);
+    border: 1px solid var(--border, #3f3f46);
+    border-radius: calc(var(--radius, 10px) - 3px);
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }}
+  .sec-hdr {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }}
+  .sec-hdr h4 {{
+    margin: 0;
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted-foreground, #a1a1aa);
+  }}
+  .plan-scroll {{
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    max-height: 360px;
+    overflow-y: auto;
+    padding-right: 2px;
+  }}
+  .step-row {{
+    background: var(--card, #18181b);
+    border: 1px solid var(--border, #3f3f46);
+    border-radius: 7px;
+    padding: 9px 10px;
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+  }}
+  .step-row.is-done {{ border-left: 3px solid var(--success, #22c55e); opacity: 0.9; }}
+  .step-row.is-open {{ border-left: 3px solid var(--info, #3b82f6); }}
+  .step-row.is-new {{ border-left: 3px solid var(--success, #22c55e); background: var(--accent-surface, var(--card, #18181b)); }}
+  .step-row.is-upd {{ border-left: 3px solid var(--warning, #f59e0b); }}
+  .step-row.is-sup {{ border-left: 3px solid var(--destructive, #ef4444); opacity: 0.62; }}
+  .step-row.is-sup .step-title {{ text-decoration: line-through; }}
+  .step-num {{
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 11px;
+    font-weight: 700;
+    min-width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--code-background, var(--secondary, #111114));
+    border: 1px solid var(--border, #3f3f46);
+    color: var(--foreground, #f4f4f5);
+    flex-shrink: 0;
+  }}
+  .step-body {{
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }}
+  .step-top {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }}
+  .step-title {{
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.35;
+  }}
+  .step-meta {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: center;
+  }}
+  .step-sub {{
+    font-size: 11.5px;
+    line-height: 1.42;
+    color: var(--muted-foreground, #a1a1aa);
+  }}
+  .panel {{
+    background: var(--secondary, #27272a);
+    border: 1px solid var(--border, #3f3f46);
+    border-radius: calc(var(--radius, 10px) - 3px);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }}
+  .panel.walls {{ border-left: 3px solid var(--warning, #f59e0b); }}
+  .panel.ctx {{ border-left: 3px solid var(--chart-4, var(--info, #a855f7)); }}
+  .wall-item {{
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 11.5px;
+    line-height: 1.4;
+  }}
+  .wall-item.is-relaxed {{ opacity: 0.62; text-decoration: line-through; }}
+  .chips {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    align-items: center;
+  }}
+  .foot {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border, #27272a);
+    font-size: 11px;
+    color: var(--muted-foreground, #a1a1aa);
+  }}
+  @media (max-width: 600px) {{
+    .grid-2 {{ grid-template-columns: 1fr; }}
+  }}
+</style>
+</head>
+<body>
+<div class="shell" id="shell">
+  <div>
+    <div class="kicker-row">
+      <div class="kicker-left">
+        <span class="kicker" id="kicker"><span class="dot"></span>Goal Compiled &amp; Ready</span>
+        <span class="pill" id="pProj"></span>
+        <span class="pill" id="pGoal"></span>
+        <span class="pill info" id="pConstraint"></span>
+      </div>
+      <div class="chips">
+        <span class="pill ok" id="pGate"></span>
+        <span class="pill" id="pActor"></span>
+      </div>
+    </div>
+    <div class="title" id="tTitle">{title_esc}</div>
+  </div>
+
+  <div class="rev-banner hidden" id="revBanner">
+    <div class="lbl-row">
+      <span class="lbl warn" id="revLbl">Revision Summary</span>
+      <div class="chips" id="revChips"></div>
+    </div>
+    <p class="understood-text" id="revReason"></p>
+  </div>
+
+  <div class="understood-box">
+    <div class="lbl-row">
+      <span class="lbl">Goal Understanding</span>
+      <span id="goalDiffBadge"></span>
+    </div>
+    <p class="understood-text" id="goalText"></p>
+    <div class="was-line" id="goalWas" style="display:none"></div>
+  </div>
+
+  <div class="grid-2">
+    <div class="anchor-card floor">
+      <div class="lbl-row">
+        <span class="lbl muted">Minimal Acceptable Floor</span>
+        <span id="floorDiffBadge"></span>
+      </div>
+      <p class="anchor-text" id="minFloor"></p>
+      <div class="was-line" id="floorWas" style="display:none"></div>
+    </div>
+    <div class="anchor-card kill">
+      <div class="lbl-row">
+        <span class="lbl muted">Cheapest Kill-Test First</span>
+        <span id="killDiffBadge"></span>
+      </div>
+      <p class="anchor-text" id="killTest"></p>
+      <div class="was-line" id="killWas" style="display:none"></div>
+    </div>
+  </div>
+
+  <div class="plan-box">
+    <div class="sec-hdr">
+      <h4>Execution Plan (Ordered Obligation DAG)</h4>
+      <span class="pill info" id="planCount"></span>
+    </div>
+    <div class="plan-scroll" id="planList"></div>
+  </div>
+
+  <div class="grid-2">
+    <div class="panel walls">
+      <div class="sec-hdr">
+        <h4>Hard NML Guardrails Locked</h4>
+        <span class="pill warn" id="wallCount"></span>
+      </div>
+      <div id="wallBody" style="display:flex;flex-direction:column;gap:5px;"></div>
+    </div>
+
+    <div class="panel ctx">
+      <div class="sec-hdr">
+        <h4>Inherited Project Context</h4>
+        <span class="pill portal" id="ctxCount"></span>
+      </div>
+      <div id="ctxBody" style="display:flex;flex-direction:column;gap:6px;"></div>
+    </div>
+  </div>
+
+  <div class="foot">
+    <span>Track progress anytime with /lattice-brain status or /lattice-brain tree</span>
+    <span id="revHint"></span>
+  </div>
+</div>
+
+<script>
+const D = {payload_json};
+const G = D.goal || {{}};
+const STEPS = D.plan_steps || [];
+const WALLS = D.hard_walls || [];
+const M = D.memory || {{ counts: {{}}, ws_names: [], bookmarks: [] }};
+const IS_REV = Boolean(D.is_revision);
+const RD = D.revision_diff || null;
+
+function el(tag, cls, text) {{
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined && text !== null) n.textContent = String(text);
+  return n;
+}}
+function trunc(s, n) {{
+  s = String(s || "").trim();
+  return s.length <= n ? s : s.slice(0, n - 1).trimEnd() + "…";
+}}
+function setDiffBadge(hostId, changed, beforeText, wasId) {{
+  const host = document.getElementById(hostId);
+  if (!IS_REV) return;
+  if (changed) {{
+    host.appendChild(el("span", "pill warn", "UPDATED"));
+    if (wasId && beforeText) {{
+      const w = document.getElementById(wasId);
+      w.textContent = `Was: ${{trunc(beforeText, 140)}}`;
+      w.style.display = "block";
+    }}
+  }} else {{
+    host.appendChild(el("span", "pill same", "UNCHANGED"));
+  }}
+}}
+
+document.getElementById("pProj").textContent = D.project_id;
+document.getElementById("pGoal").textContent = D.goal_id || "goal";
+document.getElementById("pConstraint").textContent = G.binding_constraint || "structured";
+document.getElementById("pGate").textContent = `Publish Gate θ=${{Number(G.publish_threshold || 0.8).toFixed(2)}}`;
+document.getElementById("pActor").textContent = D.actor;
+document.getElementById("goalText").textContent = G.goal_text || D.goal_title;
+document.getElementById("minFloor").textContent = G.minimal_floor || "Verified end-to-end satisfaction of mandatory obligations.";
+document.getElementById("killTest").textContent = G.cheapest_kill_test || "Run deterministic test on the first leaf obligation.";
+document.getElementById("revHint").textContent = `rev ${{G.revision || 1}} · ${{G.status || "active"}}`;
+
+// Revision Diff Banner & lookup sets
+const addedOblIds = new Set();
+const updatedOblMap = {{}};
+const supersededOblIds = new Set();
+const addedWallIds = new Set();
+const relaxedWalls = [];
+const fc = (RD && RD.fields_changed) || {{}};
+
+if (IS_REV) {{
+  document.getElementById("shell").classList.add("is-rev");
+  const fromR = RD ? RD.from_revision : Math.max(1, (G.revision || 2) - 1);
+  const toR = RD ? RD.to_revision : (G.revision || 1);
+  const k = document.getElementById("kicker");
+  k.innerHTML = "";
+  k.appendChild(el("span", "dot"));
+  k.appendChild(document.createTextNode(`Goal Revised · Rev ${{fromR}} → Rev ${{toR}}`));
+
+  const rb = document.getElementById("revBanner");
+  rb.classList.remove("hidden");
+  document.getElementById("revReason").textContent =
+    (RD && RD.reason) || "Structural revision applied while preserving verified obligations.";
+
+  if (RD) {{
+    (RD.added_obligations || []).forEach(x => addedOblIds.add(x.obligation_id));
+    (RD.updated_obligations || []).forEach(x => {{ updatedOblMap[x.obligation_id] = x; }});
+    (RD.superseded_obligations || []).forEach(x => supersededOblIds.add(x.obligation_id));
+    (RD.added_walls || []).forEach(x => addedWallIds.add(x.wall_id));
+    (RD.deactivated_walls || []).forEach(x => relaxedWalls.push(x));
+
+    const rc = document.getElementById("revChips");
+    const addN = (RD.added_obligations || []).length;
+    const updN = (RD.updated_obligations || []).length;
+    const supN = (RD.superseded_obligations || []).length;
+    const sameN = (RD.unchanged_obligations || []).length;
+    const addW = (RD.added_walls || []).length;
+    if (addN) rc.appendChild(el("span", "pill ok", `+${{addN}} new`));
+    if (updN) rc.appendChild(el("span", "pill warn", `~${{updN}} updated`));
+    if (supN) rc.appendChild(el("span", "pill err", `-${{supN}} superseded`));
+    if (sameN) rc.appendChild(el("span", "pill same", `=${{sameN}} unchanged`));
+    if (addW) rc.appendChild(el("span", "pill warn", `+${{addW}} wall(s)`));
+    if (!rc.children.length) rc.appendChild(el("span", "pill same", "no structural plan delta"));
+  }}
+
+  setDiffBadge("goalDiffBadge", Boolean(fc.goal_text), fc.goal_text && fc.goal_text.before, "goalWas");
+  setDiffBadge("floorDiffBadge", Boolean(fc.minimal_floor), fc.minimal_floor && fc.minimal_floor.before, "floorWas");
+  setDiffBadge("killDiffBadge", Boolean(fc.cheapest_kill_test), fc.cheapest_kill_test && fc.cheapest_kill_test.before, "killWas");
+}}
+
+// Ordered Execution Plan
+const planList = document.getElementById("planList");
+const activeSteps = STEPS.filter(s => s.status !== "superseded");
+document.getElementById("planCount").textContent = IS_REV
+  ? `${{activeSteps.length}} active · ${{STEPS.length - activeSteps.length}} superseded`
+  : `${{STEPS.length}} step(s)`;
+
+if (!STEPS.length) {{
+  planList.appendChild(el("div", "step-sub", "No obligations compiled yet."));
+}} else {{
+  STEPS.forEach(s => {{
+    const isDone = s.status === "discharged";
+    const isSup = s.status === "superseded" || supersededOblIds.has(s.obligation_id);
+    const isNew = IS_REV && addedOblIds.has(s.obligation_id);
+    const updInfo = IS_REV ? updatedOblMap[s.obligation_id] : null;
+    if (!IS_REV && isSup) return;
+
+    let rowCls = isSup ? "is-sup" : (isNew ? "is-new" : (updInfo ? "is-upd" : (isDone ? "is-done" : "is-open")));
+    const row = el("div", "step-row " + rowCls);
+    row.appendChild(el("span", "step-num", isSup ? "−" : (isDone ? "✓" : String(s.step_num).padStart(2, "0"))));
+    const body = el("div", "step-body");
+    const top = el("div", "step-top");
+    top.appendChild(el("span", "step-title", s.title));
+    const meta = el("div", "step-meta");
+    if (IS_REV) {{
+      if (isNew) meta.appendChild(el("span", "pill ok", "NEW"));
+      else if (isSup) meta.appendChild(el("span", "pill err", "SUPERSEDED"));
+      else if (updInfo) meta.appendChild(el("span", "pill warn", "UPDATED"));
+      else meta.appendChild(el("span", "pill same", isDone ? "UNCHANGED · ✓ verified" : "UNCHANGED"));
+    }}
+    if (s.depends_on && s.depends_on.length && !isSup) {{
+      meta.appendChild(el("span", "pill", `after ${{s.depends_on.map(n => "#" + String(n).padStart(2, "0")).join(", ")}}`));
+    }}
+    meta.appendChild(el("span", "pill " + (s.criticality === "critical" ? "warn" : "info"), s.criticality));
+    meta.appendChild(el("span", "pill", s.witness_kind));
+    top.appendChild(meta);
+    body.appendChild(top);
+    if (updInfo && updInfo.changes) {{
+      const changedKeys = Object.keys(updInfo.changes).join(", ");
+      body.appendChild(el("div", "step-sub", `Revised fields: ${{changedKeys}}`));
+    }}
+    const detail = s.rationale || s.satisfaction_desc;
+    if (detail) body.appendChild(el("div", "step-sub", `Plan: ${{trunc(detail, 165)}}`));
+    if (!isSup) body.appendChild(el("div", "step-sub", `Falsified if: ${{trunc(s.falsification_condition, 145)}}`));
+    row.appendChild(body);
+    planList.appendChild(row);
+  }});
+}}
+
+// Hard NML Walls
+const wallBody = document.getElementById("wallBody");
+document.getElementById("wallCount").textContent = `${{WALLS.length}} hard`;
+if (!WALLS.length && !relaxedWalls.length) {{
+  wallBody.appendChild(el("div", "step-sub", "No Hard NML walls specified yet (add anytime with plr_nml_add)."));
+}} else {{
+  WALLS.slice(0, 5).forEach(w => {{
+    const row = el("div", "wall-item");
+    if (IS_REV) {{
+      row.appendChild(el("span", addedWallIds.has(w.wall_id) ? "pill ok" : "pill same", addedWallIds.has(w.wall_id) ? "NEW" : "SAME"));
+    }} else {{
+      row.appendChild(el("span", "pill warn", "HARD"));
+    }}
+    row.appendChild(el("span", "", trunc(w.statement, 108)));
+    wallBody.appendChild(row);
+  }});
+  if (WALLS.length > 5) {{
+    wallBody.appendChild(el("div", "step-sub", `+ ${{WALLS.length - 5}} more active Hard NML walls enforced pre-scoring`));
+  }}
+  relaxedWalls.forEach(w => {{
+    const row = el("div", "wall-item is-relaxed");
+    row.appendChild(el("span", "pill err", "RELAXED"));
+    row.appendChild(el("span", "", trunc(w.statement, 100)));
+    wallBody.appendChild(row);
+  }});
+}}
+
+// Inherited Project Context
+const ctxBody = document.getElementById("ctxBody");
+const c = M.counts || {{}};
+const totalCtx = (c.working_set_files || 0) + (c.kg_active || 0) + (c.active_memories || 0) + (D.portals || []).length;
+document.getElementById("ctxCount").textContent = `${{totalCtx}} item(s)`;
+const chips = el("div", "chips");
+chips.appendChild(el("span", "pill", `${{c.working_set_files || 0}} Working Set`));
+chips.appendChild(el("span", "pill ok", `${{c.kg_active || 0}} KG facts`));
+chips.appendChild(el("span", "pill info", `${{c.active_memories || 0}} memories`));
+if (c.bookmarks) chips.appendChild(el("span", "pill portal", `${{c.bookmarks}} bookmarks`));
+if ((D.portals || []).length) chips.appendChild(el("span", "pill portal", `${{D.portals.length}} portal(s)`));
+ctxBody.appendChild(chips);
+if ((M.ws_names || []).length) {{
+  ctxBody.appendChild(el("div", "step-sub", `Files loaded: ${{M.ws_names.join(", ")}}`));
+}}
+if ((M.bookmarks || []).length) {{
+  ctxBody.appendChild(el("div", "step-sub", `Pinned: ${{M.bookmarks.join(" · ")}}`));
+}}
+if (!totalCtx) {{
+  ctxBody.appendChild(el("div", "step-sub", "Fresh project scope — decisions and dead ends will accumulate as steps execute."));
+}}
+</script>
+</body>
+</html>
+"""
+
+
+def render_todo_board_html(
+    board: dict[str, Any],
+    *,
+    last_action: dict[str, Any] | None = None,
+    interactive_api: bool = False,
+) -> str:
+    """Render an interactive Project To-Do Board Card (shared user + agent backlog)."""
+    payload = {
+        "project_id": board.get("project_id") or "all",
+        "counts": board.get("counts") or {},
+        "items": board.get("items") or [],
+        "last_action": last_action,
+        "interactive_api": bool(interactive_api),
+    }
+    payload_json = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+    proj_esc = (
+        str(payload["project_id"])
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>LATTICE-BRAIN Project To-Do List — {proj_esc}</title>
+<style>
+  *, *::before, *::after {{ box-sizing: border-box; }}
+  html, body {{
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+    color: var(--foreground, #f4f4f5);
+    background: transparent;
+  }}
+  .shell {{
+    width: 100%;
+    background: var(--card, #18181b);
+    border: 1px solid var(--border, #27272a);
+    border-top: 3px solid var(--success, #22c55e);
+    border-radius: var(--radius, 10px);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }}
+  .kicker-row {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }}
+  .kicker-left {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }}
+  .kicker {{
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--success, #22c55e);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }}
+  .dot {{
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--success, #22c55e);
+    display: inline-block;
+  }}
+  .pill {{
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 10px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border, #3f3f46);
+    background: var(--secondary, #27272a);
+    color: var(--foreground, #f4f4f5);
+    white-space: nowrap;
+  }}
+  .pill.ok {{ border-color: var(--success, #22c55e); color: var(--success, #22c55e); }}
+  .pill.warn {{ border-color: var(--warning, #f59e0b); color: var(--warning, #f59e0b); background: var(--warning-surface, var(--secondary, #27272a)); }}
+  .pill.err {{ border-color: var(--destructive, #ef4444); color: var(--destructive, #ef4444); background: var(--destructive-surface, var(--secondary, #27272a)); }}
+  .pill.info {{ border-color: var(--info, #3b82f6); color: var(--info, #3b82f6); }}
+  .pill.portal {{ border-color: var(--chart-4, var(--info, #a855f7)); color: var(--chart-4, var(--info, #a855f7)); }}
+  .pill.muted {{ color: var(--muted-foreground, #a1a1aa); }}
+  .banner {{
+    background: var(--accent-surface, var(--secondary, #27272a));
+    border: 1px solid var(--success, #22c55e);
+    border-left: 3px solid var(--success, #22c55e);
+    border-radius: calc(var(--radius, 10px) - 3px);
+    padding: 8px 11px;
+    font-size: 12px;
+    line-height: 1.4;
+  }}
+  .banner.hidden {{ display: none; }}
+  .prog-row {{
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }}
+  .prog-track {{
+    flex: 1;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--secondary, #27272a);
+    border: 1px solid var(--border, #3f3f46);
+    overflow: hidden;
+  }}
+  .prog-fill {{
+    height: 100%;
+    background: var(--success, #22c55e);
+    border-radius: 999px;
+  }}
+  .prog-lbl {{
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 11px;
+    color: var(--muted-foreground, #a1a1aa);
+    white-space: nowrap;
+  }}
+  .stats {{
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 7px;
+  }}
+  .stat {{
+    background: var(--secondary, #27272a);
+    border: 1px solid var(--border, #3f3f46);
+    border-radius: calc(var(--radius, 10px) - 3px);
+    padding: 6px 8px;
+  }}
+  .stat-k {{
+    font-size: 9.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted-foreground, #a1a1aa);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }}
+  .stat-v {{
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 13.5px;
+    font-weight: 600;
+    margin-top: 2px;
+  }}
+  .filter-bar {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }}
+  .tabs {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }}
+  button {{
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--foreground, #f4f4f5);
+    background: var(--secondary, #27272a);
+    border: 1px solid var(--border, #3f3f46);
+    border-radius: calc(var(--radius, 10px) - 3px);
+    padding: 4px 9px;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+  }}
+  button:hover {{ border-color: var(--ring, #3b82f6); }}
+  button.active {{
+    background: var(--accent-surface, var(--secondary, #27272a));
+    border-color: var(--accent, var(--ring, #3b82f6));
+    color: var(--foreground, #f4f4f5);
+    font-weight: 600;
+  }}
+  .search-input {{
+    font-family: inherit;
+    font-size: 12px;
+    color: var(--foreground, #f4f4f5);
+    background: var(--code-background, var(--secondary, #111114));
+    border: 1px solid var(--border, #3f3f46);
+    border-radius: calc(var(--radius, 10px) - 3px);
+    padding: 4px 9px;
+    min-width: 170px;
+    outline: none;
+  }}
+  .search-input:focus {{ border-color: var(--ring, #3b82f6); }}
+  .todo-list {{
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }}
+  .todo-row {{
+    background: var(--secondary, #27272a);
+    border: 1px solid var(--border, #3f3f46);
+    border-left: 3px solid var(--info, #3b82f6);
+    border-radius: 7px;
+    padding: 9px 11px;
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+  }}
+  .todo-row.p-urgent {{ border-left-color: var(--destructive, #ef4444); }}
+  .todo-row.p-high {{ border-left-color: var(--warning, #f59e0b); }}
+  .todo-row.p-low {{ border-left-color: var(--border, #52525b); }}
+  .todo-row.s-done {{ border-left-color: var(--success, #22c55e); opacity: 0.72; }}
+  .todo-row.s-cancelled {{ opacity: 0.55; }}
+  .chk {{
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 12px;
+    font-weight: 700;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--code-background, var(--card, #111114));
+    border: 1px solid var(--border, #3f3f46);
+    color: var(--muted-foreground, #a1a1aa);
+    flex-shrink: 0;
+  }}
+  .todo-row.s-done .chk {{ border-color: var(--success, #22c55e); color: var(--success, #22c55e); }}
+  .todo-row.s-in_progress .chk {{ border-color: var(--info, #3b82f6); color: var(--info, #3b82f6); }}
+  .todo-body {{
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }}
+  .todo-top {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }}
+  .todo-title {{
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.35;
+  }}
+  .todo-row.s-done .todo-title, .todo-row.s-cancelled .todo-title {{
+    text-decoration: line-through;
+  }}
+  .todo-meta {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: center;
+  }}
+  .todo-notes {{
+    font-size: 11.5px;
+    line-height: 1.42;
+    color: var(--muted-foreground, #a1a1aa);
+  }}
+  .empty {{
+    font-size: 12px;
+    color: var(--muted-foreground, #a1a1aa);
+    font-style: italic;
+    padding: 8px 2px;
+  }}
+  .foot {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border, #27272a);
+    font-size: 11px;
+    color: var(--muted-foreground, #a1a1aa);
+  }}
+  code.cmd {{
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 10.5px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--code-background, var(--secondary, #111114));
+    border: 1px solid var(--border, #3f3f46);
+    color: var(--foreground, #f4f4f5);
+  }}
+  @media (max-width: 600px) {{
+    .stats {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }}
+  }}
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="kicker-row">
+    <div class="kicker-left">
+      <span class="kicker"><span class="dot"></span>Project To-Do List</span>
+      <span class="pill" id="pProj">{proj_esc}</span>
+      <span class="pill info" id="pSummary"></span>
+    </div>
+    <span class="pill muted">Shared User + Agent Backlog</span>
+  </div>
+
+  <div class="banner hidden" id="actionBanner"></div>
+
+  <div class="prog-row">
+    <div class="prog-track"><div class="prog-fill" id="progFill" style="width:0%"></div></div>
+    <span class="prog-lbl" id="progLbl">0 / 0 done</span>
+  </div>
+
+  <div class="stats" id="statsRow"></div>
+
+  <div class="filter-bar">
+    <div class="tabs" id="filterTabs">
+      <button data-f="all" class="active">All</button>
+      <button data-f="open">Open</button>
+      <button data-f="in_progress">In Progress</button>
+      <button data-f="done">Done</button>
+      <button data-f="user">User</button>
+      <button data-f="agent">Agent</button>
+    </div>
+    <input id="todoSearch" class="search-input" type="text" placeholder="Filter to-dos…" />
+  </div>
+
+  <div class="todo-list" id="todoList"></div>
+
+  <div class="foot">
+    <span>Add: <code class="cmd">/lattice-brain todo &lt;item&gt;</code> · Complete: <code class="cmd">/lattice-brain todo done &lt;item&gt;</code></span>
+    <span id="footCount"></span>
+  </div>
+</div>
+
+<script>
+const B = {payload_json};
+let filterMode = "all";
+let query = "";
+
+function el(tag, cls, text) {{
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined && text !== null) n.textContent = String(text);
+  return n;
+}}
+
+const C = B.counts || {{ open: 0, in_progress: 0, done: 0, total: 0, user_added: 0, agent_added: 0 }};
+const pct = C.total ? Math.round((C.done / C.total) * 100) : 0;
+document.getElementById("pSummary").textContent = `${{(C.open || 0) + (C.in_progress || 0)}} active`;
+document.getElementById("progFill").style.width = `${{pct}}%`;
+document.getElementById("progLbl").textContent = `${{C.done || 0}} / ${{C.total || 0}} done (${{pct}}%)`;
+
+if (B.last_action && B.last_action.message) {{
+  const ab = document.getElementById("actionBanner");
+  ab.textContent = B.last_action.message;
+  ab.classList.remove("hidden");
+}}
+
+const statsRow = document.getElementById("statsRow");
+[
+  ["Open", C.open || 0],
+  ["In Progress", C.in_progress || 0],
+  ["Done", C.done || 0],
+  ["User Added", C.user_added || 0],
+  ["Agent Added", C.agent_added || 0],
+].forEach(([k, v]) => {{
+  const s = el("div", "stat");
+  s.appendChild(el("div", "stat-k", k));
+  s.appendChild(el("div", "stat-v", v));
+  statsRow.appendChild(s);
+}});
+
+function statusIcon(st) {{
+  if (st === "done") return "✓";
+  if (st === "in_progress") return "◐";
+  if (st === "cancelled") return "✕";
+  return "○";
+}}
+
+function prioTone(p) {{
+  if (p === "urgent") return "err";
+  if (p === "high") return "warn";
+  if (p === "low") return "muted";
+  return "info";
+}}
+
+function renderList() {{
+  const list = document.getElementById("todoList");
+  list.innerHTML = "";
+  const q = query.trim().toLowerCase();
+  const filtered = (B.items || []).filter(item => {{
+    if (filterMode === "open" && item.status !== "open") return false;
+    if (filterMode === "in_progress" && item.status !== "in_progress") return false;
+    if (filterMode === "done" && item.status !== "done") return false;
+    if (filterMode === "user" && String(item.added_by || "").toLowerCase() !== "user") return false;
+    if (filterMode === "agent" && String(item.added_by || "").toLowerCase() === "user") return false;
+    if (q) {{
+      const hay = `${{item.title}} ${{item.notes}} ${{item.added_by}} ${{item.priority}} ${{(item.tags || []).join(" ")}} ${{item.todo_id}}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }}
+    return true;
+  }});
+
+  document.getElementById("footCount").textContent = `Showing ${{filtered.length}} of ${{(B.items || []).length}} item(s)`;
+
+  if (!filtered.length) {{
+    list.appendChild(el("div", "empty", (B.items || []).length
+      ? "No to-do items match the current filter."
+      : "No to-do items yet — add one with /lattice-brain todo <item>."));
+    return;
+  }}
+
+  filtered.forEach(item => {{
+    const row = el("div", `todo-row p-${{item.priority}} s-${{item.status}}`);
+    row.appendChild(el("span", "chk", statusIcon(item.status)));
+    const body = el("div", "todo-body");
+    const top = el("div", "todo-top");
+    top.appendChild(el("span", "todo-title", item.title));
+    const meta = el("div", "todo-meta");
+    meta.appendChild(el("span", `pill ${{prioTone(item.priority)}}`, item.priority));
+    const isUser = String(item.added_by || "").toLowerCase() === "user";
+    meta.appendChild(el("span", `pill ${{isUser ? "ok" : "portal"}}`, `by:${{item.added_by}}`));
+    if (item.goal_id) meta.appendChild(el("span", "pill muted", item.goal_id));
+    (item.tags || []).slice(0, 3).forEach(t => meta.appendChild(el("span", "pill", `#${{t}}`)));
+    meta.appendChild(el("span", "pill muted", item.todo_id));
+    top.appendChild(meta);
+    body.appendChild(top);
+    if (item.notes) body.appendChild(el("div", "todo-notes", item.notes));
+    row.appendChild(body);
+    list.appendChild(row);
+  }});
+}}
+
+document.querySelectorAll("#filterTabs button").forEach(btn => {{
+  btn.addEventListener("click", () => {{
+    filterMode = btn.dataset.f;
+    document.querySelectorAll("#filterTabs button").forEach(b => b.classList.toggle("active", b === btn));
+    renderList();
+  }});
+}});
+
+document.getElementById("todoSearch").addEventListener("input", (ev) => {{
+  query = ev.target.value || "";
+  renderList();
+}});
+
+renderList();
+</script>
+</body>
+</html>
+"""
+
+
+def export_todo_board(
+    store: BrainStore,
+    *,
+    project_id: str | None = None,
+    last_action: dict[str, Any] | None = None,
+    output_path: str | Path | None = None,
+    include_html: bool = False,
+) -> dict[str, Any]:
+    """Generate and persist an interactive Project To-Do Board HTML."""
+    todos = TodoStore(store)
+    board = todos.list_todos(project_id=project_id, include_done=True)
+    html = render_todo_board_html(board, last_action=last_action)
+    if output_path is not None:
+        out = Path(output_path).expanduser().resolve()
+    else:
+        slug_p = re.sub(r"[^a-zA-Z0-9_-]+", "-", board["project_id"]).strip("-") or "all"
+        out = (store.db_path.parent / "visuals" / f"{slug_p}_todos.html").resolve()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(html, encoding="utf-8")
+
+    result: dict[str, Any] = {
+        "view": "todo",
+        "project_id": board["project_id"],
+        "html_path": str(out),
+        "counts": board["counts"],
+        "items": board["items"],
+        "last_action": last_action,
+    }
+    if include_html:
+        result["html"] = html
+    return result
+
+
+def render_master_rules_html(
+    board: dict[str, Any],
+    *,
+    last_action: dict[str, Any] | None = None,
+) -> str:
+    """Render an interactive Master Rules Card showing standing cross-goal directives."""
+    payload = {
+        "project_id": board.get("project_id") or "global",
+        "counts": board.get("counts") or {},
+        "rules": board.get("rules") or [],
+        "last_action": last_action,
+    }
+    payload_json = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+    scope_esc = (
+        str(payload["project_id"])
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>LATTICE-BRAIN Master Rules — {scope_esc}</title>
+<style>
+  *, *::before, *::after {{ box-sizing: border-box; }}
+  html, body {{
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+    color: var(--foreground, #f4f4f5);
+    background: transparent;
+  }}
+  .shell {{
+    width: 100%;
+    background: var(--card, #18181b);
+    border: 1px solid var(--border, #27272a);
+    border-top: 3px solid var(--warning, #f59e0b);
+    border-radius: var(--radius, 10px);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }}
+  .kicker-row {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }}
+  .kicker-left {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }}
+  .kicker {{
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--warning, #f59e0b);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }}
+  .dot {{
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--warning, #f59e0b);
+    display: inline-block;
+  }}
+  .subtitle {{
+    margin: 4px 0 0 0;
+    font-size: 12px;
+    line-height: 1.44;
+    color: var(--muted-foreground, #a1a1aa);
+  }}
+  .pill {{
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 10px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border, #3f3f46);
+    background: var(--secondary, #27272a);
+    color: var(--foreground, #f4f4f5);
+    white-space: nowrap;
+  }}
+  .pill.ok {{ border-color: var(--success, #22c55e); color: var(--success, #22c55e); }}
+  .pill.warn {{ border-color: var(--warning, #f59e0b); color: var(--warning, #f59e0b); background: var(--warning-surface, var(--secondary, #27272a)); }}
+  .pill.err {{ border-color: var(--destructive, #ef4444); color: var(--destructive, #ef4444); background: var(--destructive-surface, var(--secondary, #27272a)); }}
+  .pill.info {{ border-color: var(--info, #3b82f6); color: var(--info, #3b82f6); }}
+  .pill.portal {{ border-color: var(--chart-4, var(--info, #a855f7)); color: var(--chart-4, var(--info, #a855f7)); }}
+  .pill.muted {{ color: var(--muted-foreground, #a1a1aa); }}
+  .banner {{
+    background: var(--accent-surface, var(--secondary, #27272a));
+    border: 1px solid var(--warning, #f59e0b);
+    border-left: 3px solid var(--warning, #f59e0b);
+    border-radius: calc(var(--radius, 10px) - 3px);
+    padding: 8px 11px;
+    font-size: 12px;
+    line-height: 1.4;
+  }}
+  .banner.hidden {{ display: none; }}
+  .stats {{
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 7px;
+  }}
+  .stat {{
+    background: var(--secondary, #27272a);
+    border: 1px solid var(--border, #3f3f46);
+    border-radius: calc(var(--radius, 10px) - 3px);
+    padding: 6px 8px;
+  }}
+  .stat-k {{
+    font-size: 9.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted-foreground, #a1a1aa);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }}
+  .stat-v {{
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 13.5px;
+    font-weight: 600;
+    margin-top: 2px;
+  }}
+  .filter-bar {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }}
+  .tabs {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }}
+  button {{
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--foreground, #f4f4f5);
+    background: var(--secondary, #27272a);
+    border: 1px solid var(--border, #3f3f46);
+    border-radius: calc(var(--radius, 10px) - 3px);
+    padding: 4px 9px;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+  }}
+  button:hover {{ border-color: var(--ring, #3b82f6); }}
+  button.active {{
+    background: var(--accent-surface, var(--secondary, #27272a));
+    border-color: var(--accent, var(--ring, #3b82f6));
+    color: var(--foreground, #f4f4f5);
+    font-weight: 600;
+  }}
+  .search-input {{
+    font-family: inherit;
+    font-size: 12px;
+    color: var(--foreground, #f4f4f5);
+    background: var(--code-background, var(--secondary, #111114));
+    border: 1px solid var(--border, #3f3f46);
+    border-radius: calc(var(--radius, 10px) - 3px);
+    padding: 4px 9px;
+    min-width: 170px;
+    outline: none;
+  }}
+  .search-input:focus {{ border-color: var(--ring, #3b82f6); }}
+  .rule-list {{
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }}
+  .rule-row {{
+    background: var(--secondary, #27272a);
+    border: 1px solid var(--border, #3f3f46);
+    border-left: 3px solid var(--warning, #f59e0b);
+    border-radius: 7px;
+    padding: 9px 11px;
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+  }}
+  .rule-row.e-must {{ border-left-color: var(--info, #3b82f6); }}
+  .rule-row.e-avoid {{ border-left-color: var(--destructive, #ef4444); }}
+  .rule-row.e-prefer {{ border-left-color: var(--success, #22c55e); }}
+  .rule-num {{
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 11px;
+    font-weight: 700;
+    min-width: 28px;
+    height: 24px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--code-background, var(--card, #111114));
+    border: 1px solid var(--border, #3f3f46);
+    color: var(--foreground, #f4f4f5);
+    flex-shrink: 0;
+  }}
+  .rule-body {{
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }}
+  .rule-stmt {{
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--foreground, #f4f4f5);
+  }}
+  .rule-meta {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    align-items: center;
+  }}
+  .empty {{
+    font-size: 12px;
+    color: var(--muted-foreground, #a1a1aa);
+    font-style: italic;
+    padding: 8px 2px;
+  }}
+  .foot {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border, #27272a);
+    font-size: 11px;
+    color: var(--muted-foreground, #a1a1aa);
+  }}
+  code.cmd {{
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 10.5px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--code-background, var(--secondary, #111114));
+    border: 1px solid var(--border, #3f3f46);
+    color: var(--foreground, #f4f4f5);
+  }}
+  @media (max-width: 600px) {{
+    .stats {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }}
+  }}
+</style>
+</head>
+<body>
+<div class="shell">
+  <div>
+    <div class="kicker-row">
+      <div class="kicker-left">
+        <span class="kicker"><span class="dot"></span>Master Agent Rules</span>
+        <span class="pill" id="pScope"></span>
+        <span class="pill warn" id="pActive"></span>
+      </div>
+      <span class="pill ok">Injected Into Every Goal's Hard Floor</span>
+    </div>
+    <p class="subtitle">Standing directives every agent &amp; model must follow on every goal. To remove any rule, just ask in chat (e.g. "remove rule #2").</p>
+  </div>
+
+  <div class="banner hidden" id="actionBanner"></div>
+
+  <div class="stats" id="statsRow"></div>
+
+  <div class="filter-bar">
+    <div class="tabs" id="filterTabs">
+      <button data-f="all" class="active">All</button>
+      <button data-f="global">Global</button>
+      <button data-f="project">Project</button>
+      <button data-f="must">MUST</button>
+      <button data-f="avoid">AVOID</button>
+      <button data-f="prefer">PREFER</button>
+    </div>
+    <input id="ruleSearch" class="search-input" type="text" placeholder="Filter rules…" />
+  </div>
+
+  <div class="rule-list" id="ruleList"></div>
+
+  <div class="foot">
+    <span>Add: <code class="cmd">/lattice-brain rule &lt;new rule&gt;</code> · Remove: say <code class="cmd">"remove rule #N"</code> in chat</span>
+    <span id="footCount"></span>
+  </div>
+</div>
+
+<script>
+const B = {payload_json};
+let filterMode = "all";
+let query = "";
+
+function el(tag, cls, text) {{
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined && text !== null) n.textContent = String(text);
+  return n;
+}}
+
+const C = B.counts || {{ total_active: 0, global: 0, project: 0, must: 0, avoid: 0, prefer: 0, removed: 0 }};
+document.getElementById("pScope").textContent = B.project_id === "global" ? "scope: global" : `global + ${{B.project_id}}`;
+document.getElementById("pActive").textContent = `${{C.total_active || 0}} active`;
+
+if (B.last_action && B.last_action.message) {{
+  const ab = document.getElementById("actionBanner");
+  ab.textContent = B.last_action.message;
+  ab.classList.remove("hidden");
+}}
+
+const statsRow = document.getElementById("statsRow");
+[
+  ["Active", C.total_active || 0],
+  ["Global", C.global || 0],
+  ["Project", C.project || 0],
+  ["MUST", C.must || 0],
+  ["AVOID", C.avoid || 0],
+  ["PREFER", C.prefer || 0],
+].forEach(([k, v]) => {{
+  const s = el("div", "stat");
+  s.appendChild(el("div", "stat-k", k));
+  s.appendChild(el("div", "stat-v", v));
+  statsRow.appendChild(s);
+}});
+
+function enfTone(e) {{
+  if (e === "avoid") return "err";
+  if (e === "prefer") return "ok";
+  return "info";
+}}
+
+function renderRules() {{
+  const list = document.getElementById("ruleList");
+  list.innerHTML = "";
+  const q = query.trim().toLowerCase();
+  const activeRules = (B.rules || []).filter(r => r.active);
+  const filtered = activeRules.filter(r => {{
+    if (filterMode === "global" && r.scope !== "global") return false;
+    if (filterMode === "project" && r.scope !== "project") return false;
+    if (["must", "avoid", "prefer"].includes(filterMode) && r.enforcement !== filterMode) return false;
+    if (q) {{
+      const hay = `${{r.statement}} ${{r.scope}} ${{r.enforcement}} ${{r.category}} ${{r.rule_id}} #${{r.number}}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }}
+    return true;
+  }});
+
+  document.getElementById("footCount").textContent = `Showing ${{filtered.length}} of ${{activeRules.length}} rule(s)`;
+
+  if (!filtered.length) {{
+    list.appendChild(el("div", "empty", activeRules.length
+      ? "No master rules match the current filter."
+      : "No master rules defined yet — add one with /lattice-brain rule <new rule>."));
+    return;
+  }}
+
+  filtered.forEach(r => {{
+    const row = el("div", `rule-row e-${{r.enforcement}}`);
+    row.appendChild(el("span", "rule-num", `#${{String(r.number).padStart(2, "0")}}`));
+    const body = el("div", "rule-body");
+    body.appendChild(el("div", "rule-stmt", r.statement));
+    const meta = el("div", "rule-meta");
+    meta.appendChild(el("span", `pill ${{enfTone(r.enforcement)}}`, r.enforcement.toUpperCase()));
+    meta.appendChild(el("span", `pill ${{r.scope === "global" ? "portal" : "warn"}}`, r.scope === "global" ? "global" : `project:${{r.project_id}}`));
+    if (r.category && r.category !== "general") meta.appendChild(el("span", "pill", r.category));
+    meta.appendChild(el("span", "pill muted", `by:${{r.added_by}}`));
+    meta.appendChild(el("span", "pill muted", r.rule_id));
+    body.appendChild(meta);
+    row.appendChild(body);
+    list.appendChild(row);
+  }});
+}}
+
+document.querySelectorAll("#filterTabs button").forEach(btn => {{
+  btn.addEventListener("click", () => {{
+    filterMode = btn.dataset.f;
+    document.querySelectorAll("#filterTabs button").forEach(b => b.classList.toggle("active", b === btn));
+    renderRules();
+  }});
+}});
+
+document.getElementById("ruleSearch").addEventListener("input", (ev) => {{
+  query = ev.target.value || "";
+  renderRules();
+}});
+
+renderRules();
+</script>
+</body>
+</html>
+"""
+
+
+def export_master_rules(
+    store: BrainStore,
+    *,
+    project_id: str | None = None,
+    last_action: dict[str, Any] | None = None,
+    output_path: str | Path | None = None,
+    include_html: bool = False,
+) -> dict[str, Any]:
+    """Generate and persist the interactive Master Rules Card HTML."""
+    rules_store = MasterRulesStore(store)
+    board = rules_store.list_rules(project_id=project_id, include_inactive=False)
+    html = render_master_rules_html(board, last_action=last_action)
+    if output_path is not None:
+        out = Path(output_path).expanduser().resolve()
+    else:
+        slug_p = re.sub(r"[^a-zA-Z0-9_-]+", "-", board["project_id"]).strip("-") or "global"
+        out = (store.db_path.parent / "visuals" / f"{slug_p}_rules.html").resolve()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(html, encoding="utf-8")
+
+    result: dict[str, Any] = {
+        "view": "rules",
+        "project_id": board["project_id"],
+        "html_path": str(out),
+        "counts": board["counts"],
+        "rules": board["rules"],
+        "last_action": last_action,
+    }
+    if include_html:
+        result["html"] = html
+    return result
+
+
 def export_current_snapshot(
     store: BrainStore,
     *,
@@ -2445,8 +4616,14 @@ def export_current_snapshot(
     output_path: str | Path | None = None,
     include_html: bool = False,
 ) -> dict[str, Any]:
-    """Generate and persist the Live Current Frontier HUD, Memory Snapshot, Takeover Card, or State Update Card."""
+    """Generate and persist the Live Current Frontier HUD, Memory Snapshot, Takeover Card, State Update Card, Goal Kickoff/Revision Card, or Help Card."""
     mode = (initial_tab or "frontier").strip().lower()
+    if mode == "help":
+        return export_help_card(store, output_path=output_path, include_html=include_html)
+    if mode == "todo":
+        return export_todo_board(store, project_id=project_id, output_path=output_path, include_html=include_html)
+    if mode == "rules":
+        return export_master_rules(store, project_id=project_id, output_path=output_path, include_html=include_html)
     data = build_current_snapshot_data(
         store,
         working_set=working_set,
@@ -2458,6 +4635,12 @@ def export_current_snapshot(
     if mode == "takeover":
         html = render_takeover_card_html(data, actor=actor)
         view_name = "takeover"
+    elif mode in ("kickoff", "goal"):
+        html = render_goal_kickoff_card_html(data, actor=actor, is_revision=False)
+        view_name = "kickoff"
+    elif mode == "revise":
+        html = render_goal_kickoff_card_html(data, actor=actor, is_revision=True)
+        view_name = "revise"
     elif mode in ("status", "update"):
         html = render_update_card_html(data)
         view_name = "status"

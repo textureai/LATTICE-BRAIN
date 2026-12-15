@@ -161,6 +161,55 @@ class GoalCompileInput(BaseModel):
         return v
 
 
+class ObligationUpdateInput(BaseModel):
+    """In-place update to an existing obligation during a structural goal revision."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    obligation_id: str = Field(min_length=1)
+    title: str | None = Field(default=None, min_length=3)
+    falsification_condition: str | None = Field(default=None, min_length=3)
+    criticality: str | None = None
+    rationale: str | None = Field(default=None, max_length=2000)
+    reset_if_discharged: bool = False
+
+    @field_validator("criticality")
+    @classmethod
+    def _v_crit(cls, v: str | None) -> str | None:
+        if v is not None and v not in OBLIGATION_CRITICALITIES:
+            raise ValueError(f"Unknown obligation criticality: {v!r}")
+        return v
+
+
+class GoalReviseInput(BaseModel):
+    """Structurally revise an active or paused goal while preserving verified progress & recording an exact diff."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    goal_id: str = Field(min_length=1)
+    reason: str = Field(default="", max_length=1000)
+    title: str | None = Field(default=None, min_length=3)
+    goal_text: str | None = Field(default=None, min_length=3)
+    binding_constraint: str | None = None
+    minimal_floor: str | None = Field(default=None, min_length=3)
+    cheapest_kill_test: str | None = Field(default=None, min_length=3)
+    publish_threshold: float | None = Field(default=None, gt=0.0, le=1.0)
+    add_obligations: list[ObligationInput] = Field(default_factory=list)
+    update_obligations: list[ObligationUpdateInput] = Field(default_factory=list)
+    supersede_obligation_ids: list[str] = Field(default_factory=list)
+    add_edges: list[ObligationEdgeInput] = Field(default_factory=list)
+    add_nml_walls: list[NMLWallInput] = Field(default_factory=list)
+    deactivate_wall_ids: list[str] = Field(default_factory=list)
+    actor: str = "agent"
+
+    @field_validator("binding_constraint")
+    @classmethod
+    def _v_bc(cls, v: str | None) -> str | None:
+        if v is not None and v not in BINDING_CONSTRAINT_CLASSES:
+            raise ValueError(f"Unknown binding_constraint: {v!r}")
+        return v
+
+
 class ObligationRefineInput(BaseModel):
     """Decompose an open obligation mid-flight into sharper sub-obligations."""
 

@@ -35,6 +35,7 @@ def test_mcp_full_lifecycle_and_mid_thread_provider_switch(tmp_path):
         "brain_context_pack",
         "plr_goal_compile",
         "plr_obligation_refine",
+        "plr_goal_revise",
         "plr_nml_add",
         "plr_branch_step",
         "plr_witness_submit",
@@ -49,6 +50,8 @@ def test_mcp_full_lifecycle_and_mid_thread_provider_switch(tmp_path):
         "memory_forget",
         "memory_restore",
         "working_set_write",
+        "project_todo",
+        "master_rules",
         "kg_manage",
         "claim_truth_check",
     }

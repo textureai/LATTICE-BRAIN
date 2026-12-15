@@ -11,7 +11,9 @@ from braind.db.store import BrainStore
 from braind.db.vectors import Embedder
 from braind.memory.dreaming import IdleDreamingEngine
 from braind.memory.kg import BiTemporalKG
+from braind.memory.rules import MasterRulesStore
 from braind.memory.store import MemoryStore
+from braind.memory.todos import TodoStore
 from braind.memory.working_set import WorkingSetManager, memory_application_instruction
 from braind.plr.coherence_anchor import compact_context_layers
 from braind.plr.engine import PLREngine
@@ -33,6 +35,8 @@ class BrainRuntime:
         self.memory = MemoryStore(self.store, embedder=self.embedder)
         self.kg = BiTemporalKG(self.store)
         self.dreaming = IdleDreamingEngine(self.store, self.memory)
+        self.todos = TodoStore(self.store)
+        self.rules = MasterRulesStore(self.store)
 
     @classmethod
     def for_paths(cls, db_path: str | Path, working_set_root: str | Path) -> "BrainRuntime":
@@ -130,8 +134,16 @@ class BrainRuntime:
                     ).fetchall()
                 )
 
-        # Build indestructible hard floor (Goal + Hard NML Walls)
+        active_rules = self.rules.list_rules(project_id=project_id, include_inactive=False)["rules"]
+
+        # Build indestructible hard floor (Master Rules + Goal + Hard NML Walls)
         floor_lines = [f"# LATTICE-BRAIN Active Context (project={project_id}, thread={thread_id})"]
+        if active_rules:
+            floor_lines.append("## MASTER RULES (FOLLOW FOR EVERY GOAL)")
+            for r in active_rules:
+                floor_lines.append(
+                    f"- [#{r['number']} {r['rule_id']}] ({r['enforcement'].upper()} / {r['scope']}) {r['statement']}"
+                )
         if active_goals:
             floor_lines.append("## Active Goals")
             for g in active_goals:
@@ -176,6 +188,15 @@ class BrainRuntime:
                 inf_lines.append(f"#### project/{fn}\n{body}")
             for fn, body in ws_global.items():
                 inf_lines.append(f"#### global/{fn}\n{body}")
+
+        open_todos = self.todos.list_todos(project_id=project_id, include_done=False, limit=15)["items"]
+        if open_todos:
+            inf_lines.append("### Project To-Do List (Shared User & Agent Backlog)")
+            for td in open_todos:
+                inf_lines.append(
+                    f"- [{td['todo_id']}] ({td['status']}/{td['priority']}, by={td['added_by']}) {td['title']}"
+                    + (f" — {td['notes']}" if td.get("notes") else "")
+                )
 
         recalled = self.memory.recall(
             query=query,
@@ -239,6 +260,8 @@ class BrainRuntime:
             "open_obligation_count": len(open_obligations),
             "lfl_dead_end_count": len(lfl_dead_ends),
             "recalled_memory_count": len(recalled["items"]),
+            "open_todo_count": len(open_todos),
+            "master_rule_count": len(active_rules),
             "active_portal_count": len(active_portals),
             "stale_obligations_downgraded": stale_downgrades,
             "mcl_guidance": mcl_guidance,

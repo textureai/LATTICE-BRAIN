@@ -3,11 +3,20 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-from braind.observability.snapshot_viz import export_current_snapshot
+from braind.config import DEFAULT_HOME
+from braind.host_setup import inspect_host_configs, probe_mcp_stdio, resolve_braind_binary
+from braind.observability.panel_viz import (
+    export_audit_panel,
+    export_diagnostics_panel,
+    export_diff_guard_panel,
+    export_dream_panel,
+)
+from braind.observability.snapshot_viz import export_current_snapshot, export_master_rules, export_todo_board
 from braind.observability.tree_viz import export_reasoning_tree
 from braind.plr.coherence_anchor import AnchorClaim, AnchorEdge, run_coherence_anchor
 from braind.plr.models import (
@@ -15,13 +24,16 @@ from braind.plr.models import (
     BranchStepInput,
     EvidenceRequirement,
     GoalCompileInput,
+    GoalReviseInput,
     NMLWallInput,
     ObligationEdgeInput,
     ObligationInput,
     ObligationRefineInput,
+    ObligationUpdateInput,
     SatisfactionSpec,
     WitnessSubmitInput,
 )
+from braind.portability import export_project_bundle, render_pr_audit_markdown
 from braind.portals.engine import (
     EndpointSpec,
     PortalCheckInput,
@@ -30,7 +42,8 @@ from braind.portals.engine import (
     StructuredRelation,
 )
 from braind.runtime import BrainRuntime
-from braind.verifiers.claim_truth import verify_python_code
+from braind.verifiers.claim_truth import verify_code
+from braind.verifiers.diff_guard import check_diff_against_project
 
 
 def create_mcp_server(runtime: BrainRuntime) -> FastMCP:
@@ -178,6 +191,67 @@ def create_mcp_server(runtime: BrainRuntime) -> FastMCP:
             actor=actor,
         )
         return runtime.plr.refine_obligation(inp)
+
+    @mcp.tool()
+    def plr_goal_revise(
+        goal_id: str,
+        reason: str = "",
+        title: str | None = None,
+        goal_text: str | None = None,
+        binding_constraint: str | None = None,
+        minimal_floor: str | None = None,
+        cheapest_kill_test: str | None = None,
+        publish_threshold: float | None = None,
+        add_obligations: list[dict[str, Any]] | None = None,
+        update_obligations: list[dict[str, Any]] | None = None,
+        supersede_obligation_ids: list[str] | None = None,
+        add_edges: list[dict[str, Any]] | None = None,
+        add_nml_walls: list[dict[str, Any]] | None = None,
+        deactivate_wall_ids: list[str] | None = None,
+        actor: str = "agent",
+    ) -> dict[str, Any]:
+        """Structurally revise an active/paused goal (update goal text/floor/kill-test, add/update/supersede obligations, add/relax NML walls) while preserving verified work and recording an exact diff."""
+        add_obl_models: list[ObligationInput] = []
+        for raw in (add_obligations or []):
+            sat_raw = raw.get("satisfaction") or {}
+            ev_raw = sat_raw.get("evidence")
+            ev = EvidenceRequirement.model_validate(ev_raw) if ev_raw is not None else None
+            sat = SatisfactionSpec(
+                mode=sat_raw.get("mode", "evidence"),
+                evidence=ev,
+                verifier_id=sat_raw.get("verifier_id"),
+                predicate=sat_raw.get("predicate") or {},
+                description=sat_raw.get("description", raw.get("title", "satisfaction")),
+            )
+            add_obl_models.append(
+                ObligationInput(
+                    ref=raw["ref"],
+                    kind=raw.get("kind", "leaf"),
+                    title=raw["title"],
+                    satisfaction=sat,
+                    falsification_condition=raw["falsification_condition"],
+                    criticality=raw.get("criticality", "standard"),
+                    rationale=raw.get("rationale", ""),
+                )
+            )
+        inp = GoalReviseInput(
+            goal_id=goal_id,
+            reason=reason,
+            title=title,
+            goal_text=goal_text,
+            binding_constraint=binding_constraint,
+            minimal_floor=minimal_floor,
+            cheapest_kill_test=cheapest_kill_test,
+            publish_threshold=publish_threshold,
+            add_obligations=add_obl_models,
+            update_obligations=[ObligationUpdateInput.model_validate(u) for u in (update_obligations or [])],
+            supersede_obligation_ids=list(supersede_obligation_ids or []),
+            add_edges=[ObligationEdgeInput.model_validate(e) for e in (add_edges or [])],
+            add_nml_walls=[NMLWallInput.model_validate(w) for w in (add_nml_walls or [])],
+            deactivate_wall_ids=list(deactivate_wall_ids or []),
+            actor=actor,
+        )
+        return runtime.plr.revise_goal(inp)
 
     @mcp.tool()
     def plr_nml_add(
@@ -581,9 +655,171 @@ def create_mcp_server(runtime: BrainRuntime) -> FastMCP:
         raise ValueError(f"Unsupported kg_manage action: {action!r}; expected 'upsert' or 'query'")
 
     @mcp.tool()
-    def claim_truth_check(source_code: str) -> dict[str, Any]:
-        """Run AST Claim-Truth verification on Python source (catches vacuous except-returns and unchecked guarded SQL writes)."""
-        return verify_python_code(source_code).to_dict()
+    def claim_truth_check(
+        source_code: str,
+        language: str = "auto",
+        filename: str = "",
+    ) -> dict[str, Any]:
+        """Run Claim-Truth verification across Python (AST), TypeScript/JS, Go, and Rust (catches silent catches, vacuous returns, skipped tests, and unchecked guarded SQL writes)."""
+        return verify_code(source_code, language=language, filename=filename).to_dict()
+
+    @mcp.tool()
+    def plr_verify_command(
+        goal_id: str,
+        obligation_id: str,
+        command: list[str],
+        cwd: str | None = None,
+        watch_paths: list[str] | None = None,
+        branch_id: str | None = None,
+        witness_kind: str = "deterministic_test",
+        independence_group: str = "braind_verify_command",
+        timeout_s: float = 60.0,
+        actor: str = "braind_verifier",
+    ) -> dict[str, Any]:
+        """Execute a deterministic verification command inside `braind` (`shell=False`), capture git HEAD + file SHA-256 fingerprints, and mint an unforgeable `server_executed` witness."""
+        return runtime.plr.verify_command(
+            goal_id=goal_id,
+            obligation_id=obligation_id,
+            argv=command,
+            cwd=cwd,
+            watch_paths=watch_paths,
+            branch_id=branch_id,
+            witness_kind=witness_kind,
+            independence_group=independence_group,
+            timeout_s=timeout_s,
+            actor=actor,
+        )
+
+    @mcp.tool()
+    def plr_check_staleness(
+        goal_id: str,
+        actor: str = "staleness_guard",
+    ) -> dict[str, Any]:
+        """Check code fingerprints on verified witnesses and automatically downgrade discharged obligations whose watched files changed on disk."""
+        return runtime.plr.check_code_staleness(goal_id, actor=actor)
+
+    @mcp.tool()
+    def plr_check_diff(
+        project_id: str,
+        repo_path: str | None = None,
+        diff_text: str | None = None,
+        staged: bool = False,
+        base_ref: str | None = None,
+        goal_id: str | None = None,
+        run_claim_truth: bool = True,
+        export_panel: bool = True,
+        output_path: str | None = None,
+        actor: str = "diff_guard",
+    ) -> dict[str, Any]:
+        """Scan a git diff against active project Hard NML walls + multi-language Claim-Truth checks and export an interactive Diff Guard HTML panel."""
+        report = check_diff_against_project(
+            runtime.store,
+            project_id=project_id,
+            repo_path=repo_path,
+            diff_text=diff_text,
+            staged=staged,
+            base_ref=base_ref,
+            goal_id=goal_id,
+            run_claim_truth=run_claim_truth,
+            actor=actor,
+        )
+        if export_panel:
+            target = Path(output_path) if output_path else (DEFAULT_HOME / "visuals" / f"{project_id}_diff_guard.html")
+            html_file = export_diff_guard_panel(report, target)
+            report["html_path"] = str(html_file)
+        return report
+
+    @mcp.tool()
+    def memory_dream_review(
+        action: str = "list",
+        project_id: str | None = None,
+        proposal_id: str | None = None,
+        status: str | None = None,
+        export_panel: bool = True,
+        output_path: str | None = None,
+        actor: str = "operator",
+    ) -> dict[str, Any]:
+        """Idle Dreaming review cockpit: `action` in ('list', 'scan', 'approve', 'reject'). Never auto-mutates canonical memory unless explicitly approved; exports an interactive HTML review panel."""
+        act = (action or "list").strip().lower()
+        last_action: dict[str, Any] | None = None
+        if act == "scan":
+            if not project_id:
+                raise ValueError("action='scan' requires project_id")
+            last_action = runtime.dreaming.run_scan(project_id=project_id, actor=actor)
+        elif act in ("approve", "reject"):
+            if not proposal_id:
+                raise ValueError(f"action={act!r} requires proposal_id")
+            last_action = runtime.dreaming.review_proposal(
+                proposal_id,
+                approve=(act == "approve"),
+                actor=actor,
+            )
+        elif act != "list":
+            raise ValueError(f"Unknown memory_dream_review action: {action!r}; expected 'list', 'scan', 'approve', or 'reject'")
+
+        board = runtime.dreaming.get_dream_board(project_id=project_id)
+        if status and act == "list":
+            board["filtered_proposals"] = runtime.dreaming.list_proposals(project_id=project_id, status=status)
+        out: dict[str, Any] = {"action": act, "result": last_action, "board": board}
+        if export_panel:
+            slug = project_id or "all"
+            target = Path(output_path) if output_path else (DEFAULT_HOME / "visuals" / f"{slug}_dream_review.html")
+            html_file = export_dream_panel(board, target, last_action=last_action)
+            out["html_path"] = str(html_file)
+        return out
+
+    @mcp.tool()
+    def brain_export(
+        project_id: str,
+        goal_id: str | None = None,
+        fmt: str = "markdown",
+        output_path: str | None = None,
+        export_panel: bool = True,
+        actor: str = "operator",
+    ) -> dict[str, Any]:
+        """Export a portable SHA-256-verified project bundle + PR Audit Markdown summary + interactive PR Audit HTML panel."""
+        bundle = export_project_bundle(
+            runtime.store,
+            project_id=project_id,
+            goal_id=goal_id,
+            actor=actor,
+        )
+        markdown = render_pr_audit_markdown(bundle)
+        out: dict[str, Any] = {
+            "project_id": project_id,
+            "goal_id": goal_id,
+            "bundle_sha256": bundle["bundle_sha256"],
+            "counts": bundle["counts"],
+            "markdown": markdown,
+        }
+        if (fmt or "").strip().lower() == "json":
+            out["bundle"] = bundle
+        if export_panel:
+            target = Path(output_path) if output_path else (DEFAULT_HOME / "visuals" / f"{project_id}_pr_audit.html")
+            html_file = export_audit_panel(bundle, target)
+            out["html_path"] = str(html_file)
+        return out
+
+    @mcp.tool()
+    def brain_diagnostics(
+        run_mcp_probe: bool = False,
+        export_panel: bool = True,
+        output_path: str | None = None,
+    ) -> dict[str, Any]:
+        """Inspect MCP host wiring, active offline semantic embedding backend, and SQLite store health, plus export an interactive Diagnostics HTML panel."""
+        braind_bin = resolve_braind_binary()
+        diag: dict[str, Any] = {
+            "braind_bin": braind_bin,
+            "hosts": inspect_host_configs(expected_command=braind_bin),
+            "embeddings": runtime.memory.embedder.diagnostics(),
+            "db": runtime.store.summary_counts(),
+            "mcp_probe": probe_mcp_stdio(braind_bin) if run_mcp_probe else None,
+        }
+        if export_panel:
+            target = Path(output_path) if output_path else (DEFAULT_HOME / "visuals" / "diagnostics.html")
+            html_file = export_diagnostics_panel(diag, target)
+            diag["html_path"] = str(html_file)
+        return diag
 
     @mcp.tool()
     def plr_render_tree(
@@ -602,9 +838,39 @@ def create_mcp_server(runtime: BrainRuntime) -> FastMCP:
         - `'memory'`: Current Memory Snapshot (Working Set, Scoped Memories, Bookmarks, Bi-Temporal KG facts, Pending Dream Proposals).
         - `'takeover'`: compact Takeover Ingestion Card confirming inherited goal, walls, LFL dead ends, memory, MCL steering, and next step.
         - `'status'` (alias `'update'`): compact State Update Pulse Card showing what changed recently (`run_events`), latest verified wins, current open blocker, and MCL steering.
+        - `'help'`: interactive Help & Command Reference box explaining LATTICE-BRAIN's architecture and every `/lattice-brain` command.
+        - `'dream'`: interactive Idle Dreaming Review Cockpit panel (pending/approved/rejected proposals + evidence).
+        - `'audit'`: interactive Epistemic PR Audit & Portability panel (obligations, unforgeable witnesses, Hard NML, copyable PR Markdown).
+        - `'kickoff'` (alias `'goal'`): Goal Kickoff & Execution Plan Card confirming goal understanding, minimal floor, cheapest kill-test, ordered obligation plan, Hard NML walls, and inherited project context.
+        - `'revise'`: Goal Revision Diff Card (same layout as `'kickoff'`) explicitly highlighting what is NEW, UPDATED, SUPERSEDED/RELAXED, and UNCHANGED after `plr_goal_revise`.
+        - `'todo'`: interactive Project To-Do Board Card (shared user + agent backlog).
+        - `'rules'`: interactive Master Rules Card showing standing directives enforced on every goal.
+        - `'diagnostics'`: interactive Host MCP Wiring, Embedding Backend & Store Health panel.
         """
         mode = (view or "tree").strip().lower()
-        if mode in ("current", "frontier", "memory", "takeover", "status", "update"):
+        if mode == "dream":
+            return memory_dream_review(
+                action="list",
+                project_id=project_id,
+                export_panel=True,
+                output_path=output_path,
+            )
+        if mode == "audit":
+            if not project_id:
+                raise ValueError("view='audit' requires project_id")
+            return brain_export(
+                project_id=project_id,
+                goal_id=goal_id,
+                export_panel=True,
+                output_path=output_path,
+            )
+        if mode == "diagnostics":
+            return brain_diagnostics(
+                run_mcp_probe=False,
+                export_panel=True,
+                output_path=output_path,
+            )
+        if mode in ("current", "frontier", "memory", "takeover", "kickoff", "goal", "revise", "todo", "rules", "status", "update", "help"):
             return export_current_snapshot(
                 runtime.store,
                 working_set=runtime.working_set,
@@ -617,7 +883,9 @@ def create_mcp_server(runtime: BrainRuntime) -> FastMCP:
                 include_html=include_html,
             )
         if mode != "tree":
-            raise ValueError(f"Unknown view: {view!r}; expected 'tree', 'current', 'memory', 'takeover', or 'status'")
+            raise ValueError(
+                f"Unknown view: {view!r}; expected 'tree', 'current', 'memory', 'takeover', 'kickoff', 'revise', 'todo', 'rules', 'status', 'help', 'dream', 'audit', or 'diagnostics'"
+            )
         return export_reasoning_tree(
             runtime.store,
             project_id=project_id,
@@ -625,6 +893,121 @@ def create_mcp_server(runtime: BrainRuntime) -> FastMCP:
             output_path=output_path,
             include_html=include_html,
         )
+
+    @mcp.tool()
+    def project_todo(
+        project_id: str,
+        action: str = "list",
+        title: str = "",
+        todo_id: str = "",
+        notes: str = "",
+        priority: str = "normal",
+        status: str | None = None,
+        added_by: str = "user",
+        goal_id: str | None = None,
+        tags: list[str] | None = None,
+        export_panel: bool = True,
+        output_path: str | None = None,
+        include_html: bool = False,
+    ) -> dict[str, Any]:
+        """Manage the persistent project To-Do List shared by the user and all agents (`action`: 'list', 'add', 'done', 'start', 'reopen', 'update', 'delete'). Exports an interactive HTML To-Do Board when `export_panel=True`."""
+        act = (action or "list").strip().lower()
+        last_action: dict[str, Any] | None = None
+        if act == "add":
+            item = runtime.todos.add_todo(
+                project_id=project_id,
+                title=title,
+                notes=notes,
+                priority=priority,
+                added_by=added_by,
+                goal_id=goal_id,
+                tags=tags,
+            )
+            last_action = {"action": "add", "item": item, "message": f"Added ({item['priority']}, by {item['added_by']}): {item['title']}"}
+        elif act == "done":
+            item = runtime.todos.update_todo(todo_id or title, project_id=project_id, status="done")
+            last_action = {"action": "done", "item": item, "message": f"Completed: {item['title']}"}
+        elif act in ("start", "in_progress"):
+            item = runtime.todos.update_todo(todo_id or title, project_id=project_id, status="in_progress")
+            last_action = {"action": "start", "item": item, "message": f"Started: {item['title']}"}
+        elif act == "reopen":
+            item = runtime.todos.update_todo(todo_id or title, project_id=project_id, status="open")
+            last_action = {"action": "reopen", "item": item, "message": f"Reopened: {item['title']}"}
+        elif act == "update":
+            item = runtime.todos.update_todo(
+                todo_id or title,
+                project_id=project_id,
+                title=title or None,
+                notes=notes if notes else None,
+                status=status,
+                priority=priority if priority else None,
+                tags=tags,
+            )
+            last_action = {"action": "update", "item": item, "message": f"Updated: {item['title']}"}
+        elif act in ("delete", "remove"):
+            deleted = runtime.todos.delete_todo(todo_id or title, project_id=project_id)
+            last_action = {"action": "delete", "item": deleted, "message": f"Removed: {deleted['title']}"}
+        elif act != "list":
+            raise ValueError(f"Unsupported project_todo action: {action!r}; expected 'list', 'add', 'done', 'start', 'reopen', 'update', or 'delete'")
+
+        if export_panel:
+            return export_todo_board(
+                runtime.store,
+                project_id=project_id,
+                last_action=last_action,
+                output_path=output_path,
+                include_html=include_html,
+            )
+        board = runtime.todos.list_todos(project_id=project_id, include_done=True)
+        return {**board, "last_action": last_action}
+
+    @mcp.tool()
+    def master_rules(
+        action: str = "list",
+        statement: str = "",
+        rule_id: str = "",
+        scope: str = "global",
+        project_id: str | None = None,
+        enforcement: str = "must",
+        category: str = "general",
+        added_by: str = "user",
+        export_panel: bool = True,
+        output_path: str | None = None,
+        include_html: bool = False,
+    ) -> dict[str, Any]:
+        """Manage standing Master Rules that every agent must follow on every goal (`action`: 'list', 'add', 'remove', 'restore'). `rule_id` accepts an exact ID, `#number`, or matching phrase so users can remove rules conversationally via chat."""
+        act = (action or "list").strip().lower()
+        last_action: dict[str, Any] | None = None
+        if act == "add":
+            rule = runtime.rules.add_rule(
+                statement=statement,
+                scope=scope,
+                project_id=project_id,
+                enforcement=enforcement,
+                category=category,
+                added_by=added_by,
+            )
+            prefix = "Already active" if rule.get("duplicate") else f"Added {rule['enforcement'].upper()} rule ({rule['scope']})"
+            last_action = {"action": "add", "rule": rule, "message": f"{prefix}: {rule['statement']}"}
+        elif act in ("remove", "delete", "disable"):
+            rem = runtime.rules.remove_rule(rule_id or statement, project_id=project_id)
+            last_action = {"action": "remove", "rule": rem, "message": f"Removed rule ({rem['rule_id']}): {rem['statement']}"}
+        elif act == "restore":
+            rest = runtime.rules.restore_rule(rule_id or statement, project_id=project_id)
+            last_action = {"action": "restore", "rule": rest, "message": f"Restored rule ({rest['rule_id']}): {rest['statement']}"}
+        elif act != "list":
+            raise ValueError(f"Unsupported master_rules action: {action!r}; expected 'list', 'add', 'remove', or 'restore'")
+
+        if export_panel:
+            return export_master_rules(
+                runtime.store,
+                project_id=project_id,
+                last_action=last_action,
+                output_path=output_path,
+                include_html=include_html,
+            )
+        board = runtime.rules.list_rules(project_id=project_id, include_inactive=False)
+        return {**board, "last_action": last_action}
 
     @mcp.tool()
     def mcl_reflect_and_steer(

@@ -32,8 +32,12 @@ from braind.constants import (
     PORTAL_RELATION_KINDS,
     PORTAL_STATUSES,
     PROOF_STATUSES,
+    RULE_ENFORCEMENTS,
+    RULE_SCOPES,
     RUN_EVENT_TYPES,
     TERMINAL_OUTCOMES,
+    TODO_PRIORITIES,
+    TODO_STATUSES,
     VERDICTS,
     WITNESS_KINDS,
 )
@@ -357,4 +361,38 @@ def build_ddl_statements() -> list[str]:
         """,
         "CREATE INDEX IF NOT EXISTS idx_mcl_sig_action ON mcl_telemetry(state_signature, chosen_action, created_at)",
         "CREATE INDEX IF NOT EXISTS idx_mcl_goal ON mcl_telemetry(goal_id, created_at)",
+        # 12. Shared Project To-Do List (user & agent manageable backlog)
+        f"""
+        CREATE TABLE IF NOT EXISTS project_todos (
+            todo_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            goal_id TEXT REFERENCES goals(goal_id) ON DELETE SET NULL,
+            title TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'open' {sql_check("status", TODO_STATUSES)},
+            priority TEXT NOT NULL DEFAULT 'normal' {sql_check("priority", TODO_PRIORITIES)},
+            added_by TEXT NOT NULL DEFAULT 'user',
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            completed_at TEXT
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_project_todos_scope ON project_todos(project_id, status, priority, created_at)",
+        # 13. Master Agent Rules (standing directives injected into every goal's Hard Floor)
+        f"""
+        CREATE TABLE IF NOT EXISTS master_rules (
+            rule_id TEXT PRIMARY KEY,
+            scope TEXT NOT NULL DEFAULT 'global' {sql_check("scope", RULE_SCOPES)},
+            project_id TEXT,
+            statement TEXT NOT NULL,
+            enforcement TEXT NOT NULL DEFAULT 'must' {sql_check("enforcement", RULE_ENFORCEMENTS)},
+            category TEXT NOT NULL DEFAULT 'general',
+            added_by TEXT NOT NULL DEFAULT 'user',
+            active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_master_rules_scope ON master_rules(active, scope, project_id, created_at)",
     ]

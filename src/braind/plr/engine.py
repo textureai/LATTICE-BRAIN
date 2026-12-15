@@ -26,6 +26,7 @@ from braind.plr.models import (
     BranchScoreComponents,
     BranchStepInput,
     GoalCompileInput,
+    GoalReviseInput,
     NMLWallInput,
     ObligationRefineInput,
     SatisfactionSpec,
@@ -430,6 +431,377 @@ class PLREngine:
             "obligations": ref_to_id,
             "nml_wall_ids": wall_ids,
             "goal_revision": new_revision,
+        }
+
+    def revise_goal(self, inp: GoalReviseInput) -> dict[str, Any]:
+        """Structurally revise an active/paused goal while preserving verified work and recording an exact diff."""
+        add_refs = [o.ref for o in inp.add_obligations]
+        if len(set(add_refs)) != len(add_refs):
+            raise PLRError("DUPLICATE_OBLIGATION_REF", "Added obligation refs must be unique within a revision")
+
+        now = utcnow_iso()
+        ref_to_id: dict[str, str] = {o.ref: new_id("obl") for o in inp.add_obligations}
+        added_wall_ids: list[str] = []
+        demoted_branches: list[str] = []
+
+        with self.store.transaction() as conn:
+            goal = conn.execute("SELECT * FROM goals WHERE goal_id = ?", (inp.goal_id,)).fetchone()
+            if goal is None:
+                raise PLRError("GOAL_NOT_FOUND", f"Unknown goal_id: {inp.goal_id}")
+            if goal["status"] == "closed":
+                raise PLRError("GOAL_CLOSED", f"Cannot revise closed goal {inp.goal_id}")
+
+            existing_obls = {
+                r["obligation_id"]: dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM obligations WHERE goal_id = ? ORDER BY created_at ASC, obligation_id ASC",
+                    (inp.goal_id,),
+                ).fetchall()
+            }
+            existing_edges = [
+                (r["from_id"], r["to_id"])
+                for r in conn.execute(
+                    """
+                    SELECT from_id, to_id FROM obligation_edges
+                    WHERE from_id IN (SELECT obligation_id FROM obligations WHERE goal_id = ?)
+                    """,
+                    (inp.goal_id,),
+                ).fetchall()
+            ]
+            existing_walls = {
+                r["wall_id"]: dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT * FROM nml_walls
+                    WHERE active = 1 AND project_id = ? AND (goal_id IS NULL OR goal_id = ?)
+                    ORDER BY created_at ASC
+                    """,
+                    (goal["project_id"], inp.goal_id),
+                ).fetchall()
+            }
+
+            # Validate referenced IDs
+            for upd in inp.update_obligations:
+                if upd.obligation_id not in existing_obls:
+                    raise PLRError("OBLIGATION_NOT_FOUND", f"Unknown obligation_id in update_obligations: {upd.obligation_id}")
+            for sid in inp.supersede_obligation_ids:
+                if sid not in existing_obls:
+                    raise PLRError("OBLIGATION_NOT_FOUND", f"Unknown obligation_id in supersede_obligation_ids: {sid}")
+            for wid in inp.deactivate_wall_ids:
+                if wid not in existing_walls:
+                    raise PLRError("WALL_NOT_FOUND", f"Unknown active wall_id in deactivate_wall_ids: {wid}")
+
+            # Ensure revision never empties all active mandatory obligations
+            superseded_set = set(inp.supersede_obligation_ids)
+            remaining_mandatory = sum(
+                1
+                for oid, o in existing_obls.items()
+                if oid not in superseded_set
+                and o["status"] not in ("superseded", "waived")
+                and o["kind"] != "negative"
+                and o["criticality"] != "advisory"
+            )
+            added_mandatory = sum(
+                1 for o in inp.add_obligations if o.kind != "negative" and o.criticality != "advisory"
+            )
+            if (remaining_mandatory + added_mandatory) == 0:
+                raise PLRError(
+                    "EMPTY_OBLIGATION_GRAPH",
+                    "Revision cannot supersede every remaining mandatory obligation without adding a replacement",
+                )
+
+            # Validate DAG acyclicity across existing + newly added obligations & edges
+            all_nodes = set(existing_obls.keys()) | set(ref_to_id.values())
+            new_edge_rows: list[tuple[str, str, str]] = []
+            for e in inp.add_edges:
+                src = ref_to_id.get(e.from_ref, e.from_ref)
+                dst = ref_to_id.get(e.to_ref, e.to_ref)
+                if src not in all_nodes or dst not in all_nodes:
+                    raise PLRError(
+                        "UNKNOWN_EDGE_REF",
+                        f"Revision edge ({e.from_ref!r} -> {e.to_ref!r}) references unknown obligation",
+                    )
+                if src == dst:
+                    raise PLRError("SELF_EDGE", "Self-edges are forbidden in the Obligation Graph")
+                new_edge_rows.append((src, dst, e.edge_kind))
+            _check_dag_acyclic(all_nodes, existing_edges + [(a, b) for a, b, _ in new_edge_rows])
+
+            # 1. Compute & apply goal-level field changes
+            tracked_fields = (
+                "title",
+                "goal_text",
+                "binding_constraint",
+                "minimal_floor",
+                "cheapest_kill_test",
+                "publish_threshold",
+            )
+            fields_changed: dict[str, dict[str, Any]] = {}
+            fields_unchanged: list[str] = []
+            new_goal_vals: dict[str, Any] = {}
+            for field in tracked_fields:
+                incoming = getattr(inp, field)
+                current_val = goal[field]
+                if incoming is not None and incoming != current_val:
+                    fields_changed[field] = {"before": current_val, "after": incoming}
+                    new_goal_vals[field] = incoming
+                else:
+                    fields_unchanged.append(field)
+                    new_goal_vals[field] = current_val
+
+            from_revision = int(goal["revision"])
+            to_revision = from_revision + 1
+            new_status = "active" if goal["status"] == "paused" else goal["status"]
+
+            conn.execute(
+                """
+                UPDATE goals
+                SET title = ?, goal_text = ?, binding_constraint = ?,
+                    minimal_floor = ?, cheapest_kill_test = ?, publish_threshold = ?,
+                    status = ?, revision = ?, updated_at = ?
+                WHERE goal_id = ?
+                """,
+                (
+                    new_goal_vals["title"],
+                    new_goal_vals["goal_text"],
+                    new_goal_vals["binding_constraint"],
+                    new_goal_vals["minimal_floor"],
+                    new_goal_vals["cheapest_kill_test"],
+                    new_goal_vals["publish_threshold"],
+                    new_status,
+                    to_revision,
+                    now,
+                    inp.goal_id,
+                ),
+            )
+
+            # 2. Add new obligations (negative obligations also auto-create hard NML walls)
+            added_obls_diff: list[dict[str, Any]] = []
+            added_walls_diff: list[dict[str, Any]] = []
+            for o in inp.add_obligations:
+                oid = ref_to_id[o.ref]
+                conn.execute(
+                    """
+                    INSERT INTO obligations(
+                        obligation_id, goal_id, kind, title, satisfaction_spec_json,
+                        falsification_condition, criticality, status, proof_status,
+                        confidence, rationale, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'eligible', 'unverified', 0.0, ?, ?, ?)
+                    """,
+                    (
+                        oid,
+                        inp.goal_id,
+                        o.kind,
+                        o.title,
+                        o.satisfaction.model_dump_json(),
+                        o.falsification_condition,
+                        o.criticality,
+                        o.rationale or inp.reason,
+                        now,
+                        now,
+                    ),
+                )
+                added_obls_diff.append(
+                    {"obligation_id": oid, "ref": o.ref, "title": o.title, "criticality": o.criticality}
+                )
+                if o.kind == "negative":
+                    wid = new_id("nml")
+                    added_wall_ids.append(wid)
+                    conn.execute(
+                        """
+                        INSERT INTO nml_walls(
+                            wall_id, goal_id, project_id, severity, statement,
+                            match_tokens_json, provenance, active, created_at
+                        ) VALUES (?, ?, ?, 'hard', ?, ?, ?, 1, ?)
+                        """,
+                        (
+                            wid,
+                            inp.goal_id,
+                            goal["project_id"],
+                            o.title,
+                            json.dumps(sorted(_extract_tokens(o.title))),
+                            f"negative_obligation:{oid}",
+                            now,
+                        ),
+                    )
+                    added_walls_diff.append({"wall_id": wid, "severity": "hard", "statement": o.title})
+
+            for src, dst, kind in new_edge_rows:
+                conn.execute(
+                    "INSERT OR IGNORE INTO obligation_edges(from_id, to_id, edge_kind) VALUES (?, ?, ?)",
+                    (src, dst, kind),
+                )
+
+            # 3. Update existing obligations in place
+            updated_obls_diff: list[dict[str, Any]] = []
+            updated_obl_ids: set[str] = set()
+            for upd in inp.update_obligations:
+                cur = existing_obls[upd.obligation_id]
+                changes: dict[str, dict[str, Any]] = {}
+                next_title = cur["title"]
+                next_fals = cur["falsification_condition"]
+                next_crit = cur["criticality"]
+                next_rat = cur["rationale"]
+                next_status = cur["status"]
+                next_proof = cur["proof_status"]
+                next_conf = cur["confidence"]
+
+                if upd.title is not None and upd.title != cur["title"]:
+                    changes["title"] = {"before": cur["title"], "after": upd.title}
+                    next_title = upd.title
+                if upd.falsification_condition is not None and upd.falsification_condition != cur["falsification_condition"]:
+                    changes["falsification_condition"] = {
+                        "before": cur["falsification_condition"],
+                        "after": upd.falsification_condition,
+                    }
+                    next_fals = upd.falsification_condition
+                if upd.criticality is not None and upd.criticality != cur["criticality"]:
+                    changes["criticality"] = {"before": cur["criticality"], "after": upd.criticality}
+                    next_crit = upd.criticality
+                if upd.rationale is not None and upd.rationale != cur["rationale"]:
+                    changes["rationale"] = {"before": cur["rationale"], "after": upd.rationale}
+                    next_rat = upd.rationale
+                if upd.reset_if_discharged and cur["status"] == "discharged":
+                    changes["status"] = {"before": "discharged", "after": "eligible"}
+                    next_status = "eligible"
+                    next_proof = "unverified"
+                    next_conf = 0.0
+
+                if changes:
+                    conn.execute(
+                        """
+                        UPDATE obligations
+                        SET title = ?, falsification_condition = ?, criticality = ?, rationale = ?,
+                            status = ?, proof_status = ?, confidence = ?, updated_at = ?
+                        WHERE obligation_id = ?
+                        """,
+                        (
+                            next_title,
+                            next_fals,
+                            next_crit,
+                            next_rat,
+                            next_status,
+                            next_proof,
+                            next_conf,
+                            now,
+                            upd.obligation_id,
+                        ),
+                    )
+                    updated_obl_ids.add(upd.obligation_id)
+                    updated_obls_diff.append(
+                        {"obligation_id": upd.obligation_id, "title": next_title, "changes": changes}
+                    )
+
+            # 4. Supersede obsolete obligations
+            superseded_obls_diff: list[dict[str, Any]] = []
+            for sid in inp.supersede_obligation_ids:
+                cur = existing_obls[sid]
+                if cur["status"] != "superseded":
+                    conn.execute(
+                        "UPDATE obligations SET status = 'superseded', updated_at = ? WHERE obligation_id = ?",
+                        (now, sid),
+                    )
+                    superseded_obls_diff.append(
+                        {"obligation_id": sid, "title": cur["title"], "previous_status": cur["status"]}
+                    )
+
+            unchanged_obls_diff = [
+                {"obligation_id": oid, "title": o["title"], "status": o["status"]}
+                for oid, o in existing_obls.items()
+                if oid not in updated_obl_ids and oid not in superseded_set and o["status"] != "superseded"
+            ]
+
+            # 5. Add new NML walls (hard walls immediately demote violating PML branches)
+            for w in inp.add_nml_walls:
+                wid = new_id("nml")
+                added_wall_ids.append(wid)
+                conn.execute(
+                    """
+                    INSERT INTO nml_walls(
+                        wall_id, goal_id, project_id, severity, statement,
+                        match_tokens_json, provenance, active, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+                    """,
+                    (
+                        wid,
+                        inp.goal_id,
+                        goal["project_id"],
+                        w.severity,
+                        w.statement,
+                        json.dumps(w.match_tokens),
+                        w.provenance,
+                        now,
+                    ),
+                )
+                added_walls_diff.append({"wall_id": wid, "severity": w.severity, "statement": w.statement})
+                if w.severity == "hard" and w.match_tokens:
+                    wall_row = conn.execute("SELECT * FROM nml_walls WHERE wall_id = ?", (wid,)).fetchone()
+                    for b in conn.execute(
+                        "SELECT branch_id, hypothesis FROM branches WHERE goal_id = ? AND manifold = 'pml'",
+                        (inp.goal_id,),
+                    ).fetchall():
+                        if _wall_matches(wall_row, b["hypothesis"], []):
+                            conn.execute(
+                                """
+                                UPDATE branches
+                                SET manifold = 'lfl', proof_status = 'contradicted',
+                                    dead_end_reason = ?, updated_at = ?
+                                WHERE branch_id = ?
+                                """,
+                                (f"HARD_NML_VIOLATED:{wid}", now, b["branch_id"]),
+                            )
+                            demoted_branches.append(b["branch_id"])
+
+            # 6. Deactivate relaxed walls
+            deactivated_set = set(inp.deactivate_wall_ids)
+            deactivated_walls_diff: list[dict[str, Any]] = []
+            for wid in inp.deactivate_wall_ids:
+                conn.execute("UPDATE nml_walls SET active = 0 WHERE wall_id = ?", (wid,))
+                deactivated_walls_diff.append(
+                    {"wall_id": wid, "statement": existing_walls[wid]["statement"]}
+                )
+
+            unchanged_walls_diff = [
+                {"wall_id": wid, "severity": w["severity"], "statement": w["statement"]}
+                for wid, w in existing_walls.items()
+                if wid not in deactivated_set
+            ]
+
+            revision_diff = {
+                "action": "goal_revised",
+                "from_revision": from_revision,
+                "to_revision": to_revision,
+                "reason": inp.reason,
+                "fields_changed": fields_changed,
+                "fields_unchanged": fields_unchanged,
+                "added_obligations": added_obls_diff,
+                "updated_obligations": updated_obls_diff,
+                "superseded_obligations": superseded_obls_diff,
+                "unchanged_obligations": unchanged_obls_diff,
+                "added_walls": added_walls_diff,
+                "deactivated_walls": deactivated_walls_diff,
+                "unchanged_walls": unchanged_walls_diff,
+                "demoted_branches": demoted_branches,
+            }
+
+            self.store.append_event(
+                conn,
+                project_id=goal["project_id"],
+                thread_id=goal["thread_id"],
+                goal_id=inp.goal_id,
+                event_type="goal_compiled",
+                actor=inp.actor,
+                payload=revision_diff,
+            )
+
+        return {
+            "goal_id": inp.goal_id,
+            "from_revision": from_revision,
+            "to_revision": to_revision,
+            "status": new_status,
+            "obligations": ref_to_id,
+            "added_wall_ids": added_wall_ids,
+            "demoted_branches": demoted_branches,
+            "revision_diff": revision_diff,
         }
 
     def add_nml_wall(

@@ -464,6 +464,31 @@ MCL_OUTCOME_LABELS: tuple[str, ...] = (
     "failure",
 )
 
+TODO_STATUSES: tuple[str, ...] = (
+    "open",
+    "in_progress",
+    "done",
+    "cancelled",
+)
+
+TODO_PRIORITIES: tuple[str, ...] = (
+    "low",
+    "normal",
+    "high",
+    "urgent",
+)
+
+RULE_SCOPES: tuple[str, ...] = (
+    "global",
+    "project",
+)
+
+RULE_ENFORCEMENTS: tuple[str, ...] = (
+    "must",
+    "prefer",
+    "avoid",
+)
+
 # Registry used by schema generator and conformance tests
 CANONICAL_SQL_ENUMS: dict[str, tuple[str, ...]] = {
     "goals.binding_constraint": BINDING_CONSTRAINT_CLASSES,
@@ -496,4 +521,8 @@ CANONICAL_SQL_ENUMS: dict[str, tuple[str, ...]] = {
     "run_events.event_type": RUN_EVENT_TYPES,
     "mcl_telemetry.chosen_action": MCL_ACTIONS,
     "mcl_telemetry.outcome_label": MCL_OUTCOME_LABELS,
+    "project_todos.status": TODO_STATUSES,
+    "project_todos.priority": TODO_PRIORITIES,
+    "master_rules.scope": RULE_SCOPES,
+    "master_rules.enforcement": RULE_ENFORCEMENTS,
 }
