@@ -1,4 +1,4 @@
-"""Single source of truth for all LATTICE-BRAIN vocabularies, weights, and gates.
+"""Single source of truth for all LATTICE vocabularies, weights, and gates.
 
 Every Pydantic Literal validator and every SQLite CHECK constraint in `db/schema.py`
 is mechanically derived from these tuples and locked by `tests/test_vocabulary_sync.py`.

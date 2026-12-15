@@ -11,7 +11,8 @@ from braind.db.store import BrainStore, utcnow_iso
 from braind.memory.store import MemoryStore
 
 
-BUNDLE_FORMAT_VERSION = "lattice-brain-bundle/1.0"
+BUNDLE_FORMAT_VERSION = "lattice-bundle/1.0"
+SUPPORTED_BUNDLE_FORMATS = (BUNDLE_FORMAT_VERSION, "lattice-brain-bundle/1.0")
 
 
 def _compute_bundle_sha256(payload: dict[str, Any]) -> str:
@@ -219,7 +220,7 @@ def render_pr_audit_markdown(bundle: dict[str, Any]) -> str:
             server_exec_count += 1
 
     lines: list[str] = [
-        f"## LATTICE-BRAIN Epistemic PR Audit — `{bundle.get('project_id', 'unknown')}`",
+        f"## LATTICE Epistemic PR Audit — `{bundle.get('project_id', 'unknown')}`",
         "",
         f"- **Exported:** `{bundle.get('exported_at', '')}` | **Bundle SHA-256:** `{str(bundle.get('bundle_sha256', ''))[:16]}`",
         f"- **Obligations:** `{len(discharged)}/{len(obligations)}` discharged (`{len(open_obls)}` open)",
@@ -294,8 +295,8 @@ def import_project_bundle(
     verify_checksum: bool = True,
     actor: str = "operator",
 ) -> dict[str, Any]:
-    """Idempotently import a portable LATTICE-BRAIN JSON bundle without overwriting existing rows."""
-    if bundle.get("format") != BUNDLE_FORMAT_VERSION:
+    """Idempotently import a portable LATTICE JSON bundle without overwriting existing rows."""
+    if bundle.get("format") not in SUPPORTED_BUNDLE_FORMATS:
         raise ValueError(f"Unsupported bundle format: {bundle.get('format')!r}")
     data = bundle.get("data")
     if not isinstance(data, dict):

@@ -3,7 +3,7 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "lattice-brain"
+name = "lattice"
 version = "0.1.0"
 description = "Standalone local reasoning, Portals, BOSS-Lite, and scoped memory sidecar for commercial and local AI agents."
 readme = "README.md"
@@ -24,6 +24,7 @@ dev = [
 
 [project.scripts]
 braind = "braind.cli:app"
+lattice = "braind.cli:app"
 
 [tool.setuptools.packages.find]
 where = ["src"]

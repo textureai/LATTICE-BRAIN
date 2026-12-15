@@ -19,7 +19,8 @@ _HUNK_HDR_RE = re.compile(r"^@@\s+-\d+(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@")
 _SUPPORTED_EXTS = (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs")
 _TOKEN_RE = re.compile(r"[a-z0-9_]+", re.I)
 
-_HOOK_MARKER = "# LATTICE-BRAIN-DIFF-GUARD"
+_HOOK_MARKER = "# LATTICE-DIFF-GUARD"
+_LEGACY_HOOK_MARKERS = (_HOOK_MARKER, "# LATTICE-BRAIN-DIFF-GUARD")
 
 
 def parse_unified_diff(diff_text: str) -> dict[str, list[tuple[int, str]]]:
@@ -308,7 +309,7 @@ def install_git_pre_commit_hook(
 
     if hook_path.exists():
         existing = hook_path.read_text(encoding="utf-8", errors="replace")
-        if _HOOK_MARKER in existing:
+        if any(marker in existing for marker in _LEGACY_HOOK_MARKERS):
             hook_path.write_text(snippet, encoding="utf-8")
             os.chmod(hook_path, hook_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
             return {"installed": True, "action": "updated", "hook_path": str(hook_path), "project_id": project_id}
@@ -316,7 +317,7 @@ def install_git_pre_commit_hook(
             raise ValueError(
                 f"Existing unmanaged pre-commit hook at {hook_path}; pass --force to overwrite (a .bak backup will be created)."
             )
-        backup = hook_path.with_suffix(".pre-lattice-brain.bak")
+        backup = hook_path.with_suffix(".pre-lattice.bak")
         shutil.copy2(hook_path, backup)
         hook_path.write_text(snippet, encoding="utf-8")
         os.chmod(hook_path, hook_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)

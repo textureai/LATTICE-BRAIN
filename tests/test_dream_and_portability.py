@@ -169,7 +169,7 @@ def test_portable_export_pr_audit_and_idempotent_import(tmp_path: Path) -> None:
     assert bundle["counts"]["memory_items"] == 1  # tombstoned item excluded!
 
     md = render_pr_audit_markdown(bundle)
-    assert "LATTICE-BRAIN Epistemic PR Audit" in md
+    assert "LATTICE Epistemic PR Audit" in md
     assert "server_executed" in md
     assert "No silent fallbacks" in md
 

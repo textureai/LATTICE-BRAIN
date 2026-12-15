@@ -1,4 +1,4 @@
-"""Command-line entrypoint for LATTICE-BRAIN (`braind`)."""
+"""Command-line entrypoint for LATTICE (`braind` / `lattice`)."""
 
 from __future__ import annotations
 
@@ -26,9 +26,9 @@ from braind.portability import export_project_bundle, import_project_bundle, ren
 from braind.runtime import BrainRuntime
 from braind.verifiers.diff_guard import check_diff_against_project, install_git_pre_commit_hook
 
-app = typer.Typer(help="LATTICE-BRAIN standalone reasoning, Portals, BOSS-Lite & memory sidecar.")
+app = typer.Typer(help="LATTICE standalone reasoning, Portals, BOSS-Lite & memory sidecar.")
 
-AGENT_SKILL_SNIPPET = """# LATTICE-BRAIN Agent Discipline
+AGENT_SKILL_SNIPPET = """# LATTICE Agent Discipline
 1. Start every non-trivial task with `brain_context_pack(project_id, thread_id, query)` to load Working Set, Hard NML Walls, Open Obligations, and LFL Dead Ends.
 2. Before editing or proposing multi-step solutions, call `plr_goal_compile` (walls first, minimal floor, cheapest kill-test).
 3. Record competing paths and refuted dead ends via `plr_branch_step` — never silently retry an LFL dead end.
@@ -42,7 +42,7 @@ def init(
     home: Optional[Path] = typer.Option(None, help="Directory for config, brain.db, and working-set files."),
     emit_skill: bool = typer.Option(False, "--emit-skill", help="Print the 1-page agent instruction snippet."),
 ) -> None:
-    """Initialize `~/.lattice-brain/`, starter config.yaml, SQLite DB, and print MCP client wiring."""
+    """Initialize `~/.lattice/`, starter config.yaml, SQLite DB, and print MCP client wiring."""
     target_home = (home or DEFAULT_HOME).expanduser().resolve()
     target_home.mkdir(parents=True, exist_ok=True)
     cfg_path = target_home / "config.yaml"
@@ -61,13 +61,13 @@ def init(
     runtime = BrainRuntime(cfg)
     mcp_snippet = {
         "mcpServers": {
-            "lattice-brain": {
+            "lattice": {
                 "command": "braind",
                 "args": ["mcp"],
             }
         }
     }
-    typer.echo(f"Initialized LATTICE-BRAIN at {target_home}")
+    typer.echo(f"Initialized LATTICE at {target_home}")
     typer.echo(f"SQLite DB: {runtime.store.db_path}")
     typer.echo("\nMCP Client Config (T3 Code / Claude Code / Codex / OpenHarness):")
     typer.echo(json.dumps(mcp_snippet, indent=2))
@@ -80,7 +80,7 @@ def mcp(
     transport: str = typer.Option("stdio", help="MCP transport: 'stdio' or 'streamable-http'."),
     config: Optional[Path] = typer.Option(None, "--config", help="Path to config.yaml"),
 ) -> None:
-    """Run the LATTICE-BRAIN MCP server (Mode A sidecar)."""
+    """Run the LATTICE MCP server (Mode A sidecar)."""
     runtime = BrainRuntime(load_config(config))
     server = create_mcp_server(runtime)
     server.run(transport=transport)  # type: ignore[arg-type]
@@ -97,7 +97,7 @@ def status(
     if as_json:
         typer.echo(json.dumps(summary, indent=2, sort_keys=True))
     else:
-        typer.echo(f"LATTICE-BRAIN ({summary['schema_version']}) — {summary['db_path']}")
+        typer.echo(f"LATTICE ({summary['schema_version']}) — {summary['db_path']}")
         for key in ("goals", "obligations", "branches", "active_nml_walls", "portals", "memory_items", "kg_edges", "dream_proposals", "mcl_decisions"):
             typer.echo(f"  {key}: {summary[key]}")
         typer.echo(f"  run_events_total: {summary['run_events_total']}")
@@ -260,7 +260,7 @@ def setup_hosts_cmd(
     hosts: Optional[list[str]] = typer.Option(None, "--host", help="Specific host(s) to configure (codex, grok, cursor, antigravity, gemini_cli, claude). Defaults to auto-detected hosts."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Preview changes without modifying host configs."),
     probe: bool = typer.Option(True, "--probe/--no-probe", help="Run a live stdio MCP initialize + tools/list handshake probe."),
-    skills: bool = typer.Option(True, "--skills/--no-skills", help="Also install `/lattice-brain` skills to all host skill folders."),
+    skills: bool = typer.Option(True, "--skills/--no-skills", help="Also install `/lattice` skills to all host skill folders."),
     panel: bool = typer.Option(True, "--panel/--no-panel", help="Export interactive Host & Engine Diagnostics HTML panel."),
     out: Optional[Path] = typer.Option(None, "--out", "-o", help="Output path for Diagnostics HTML panel."),
     config: Optional[Path] = typer.Option(None, "--config", help="Path to config.yaml"),
@@ -268,15 +268,21 @@ def setup_hosts_cmd(
     """One-command host onboarding: backup & wire MCP configs, validate syntax, probe stdio MCP, and install skills."""
     res = run_setup_hosts(hosts=hosts, dry_run=dry_run, run_probe=probe)
     if skills and not dry_run:
-        src_skill = Path(__file__).resolve().parents[2] / "skills" / "lattice-brain" / "SKILL.md"
+        src_skill = Path(__file__).resolve().parents[2] / "skills" / "lattice" / "SKILL.md"
         installed_skills: list[str] = []
         if src_skill.exists():
             home = Path.home()
-            for dest_dir in (
-                home / ".agents" / "skills" / "lattice-brain",
-                home / ".gemini" / "config" / "skills" / "lattice-brain",
-                home / ".claude" / "skills" / "lattice-brain",
-            ):
+            dest_dirs = [
+                home / ".agents" / "skills" / "lattice",
+                home / ".gemini" / "config" / "skills" / "lattice",
+                home / ".claude" / "skills" / "lattice",
+            ]
+            t3_antigravity_root = home / ".t3" / "userdata" / "providers" / "antigravity"
+            if t3_antigravity_root.exists():
+                for cfg_skills in t3_antigravity_root.glob("*/config/skills"):
+                    dest_dirs.append(cfg_skills / "lattice")
+            unique_dirs = list(dict.fromkeys(d.resolve() for d in dest_dirs))
+            for dest_dir in unique_dirs:
                 dest_dir.mkdir(parents=True, exist_ok=True)
                 dest_file = dest_dir / "SKILL.md"
                 shutil.copyfile(src_skill, dest_file)
@@ -352,7 +358,7 @@ def import_cmd(
     project: Optional[str] = typer.Option(None, "--project", "-p", help="Optional target project_id override."),
     config: Optional[Path] = typer.Option(None, "--config", help="Path to config.yaml"),
 ) -> None:
-    """Idempotently import a portable LATTICE-BRAIN JSON bundle into the local SQLite store."""
+    """Idempotently import a portable LATTICE JSON bundle into the local SQLite store."""
     runtime = BrainRuntime(load_config(config))
     try:
         bundle = json.loads(bundle_file.expanduser().resolve().read_text(encoding="utf-8"))
@@ -371,8 +377,8 @@ def install_skills(
         help="Destination skills directory (if omitted, installs to ~/.agents/skills, ~/.gemini/config/skills, and ~/.claude/skills).",
     ),
 ) -> None:
-    """Install the interactive `/lattice-brain` workflow skill for T3 Code, Codex, Grok, Cursor, Antigravity, and Claude."""
-    src_skill = Path(__file__).resolve().parents[2] / "skills" / "lattice-brain" / "SKILL.md"
+    """Install the interactive `/lattice` workflow skill for T3 Code, Codex, Grok, Cursor, Antigravity, and Claude."""
+    src_skill = Path(__file__).resolve().parents[2] / "skills" / "lattice" / "SKILL.md"
     if not src_skill.exists():
         typer.echo(f"Bundled skill not found at {src_skill}", err=True)
         raise typer.Exit(code=1)
@@ -381,15 +387,20 @@ def install_skills(
     else:
         home = Path.home()
         dest_dirs = [
-            (home / ".agents" / "skills" / "lattice-brain").resolve(),
-            (home / ".gemini" / "config" / "skills" / "lattice-brain").resolve(),
-            (home / ".claude" / "skills" / "lattice-brain").resolve(),
+            (home / ".agents" / "skills" / "lattice").resolve(),
+            (home / ".gemini" / "config" / "skills" / "lattice").resolve(),
+            (home / ".claude" / "skills" / "lattice").resolve(),
         ]
+        t3_antigravity_root = home / ".t3" / "userdata" / "providers" / "antigravity"
+        if t3_antigravity_root.exists():
+            for cfg_skills in t3_antigravity_root.glob("*/config/skills"):
+                dest_dirs.append((cfg_skills / "lattice").resolve())
+        dest_dirs = list(dict.fromkeys(dest_dirs))
     for dest_dir in dest_dirs:
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest_file = dest_dir / "SKILL.md"
         shutil.copyfile(src_skill, dest_file)
-        typer.echo(f"Installed /lattice-brain skill to {dest_file}")
+        typer.echo(f"Installed /lattice skill to {dest_file}")
 
 
 @app.command("todo")
@@ -501,11 +512,11 @@ def render_tree(
     goal: Optional[str] = typer.Option(None, "--goal", "-g", help="Specific Goal ID to visualize."),
     view: str = typer.Option("tree", "--view", "-v", help="Visualization view: 'tree', 'current', 'memory', 'takeover', 'kickoff', 'revise', 'todo', 'rules', 'status', 'help', 'dream', 'audit', or 'diagnostics'."),
     actor: str = typer.Option("", "--actor", help="Optional current actor/provider label for the takeover card."),
-    out: Optional[Path] = typer.Option(None, "--out", "-o", help="Output HTML path (defaults to ~/.lattice-brain/visuals/<project>_<goal>_<view>.html)."),
+    out: Optional[Path] = typer.Option(None, "--out", "-o", help="Output HTML path (defaults to ~/.lattice/visuals/<project>_<goal>_<view>.html)."),
     as_json: bool = typer.Option(False, "--json", help="Emit structured JSON summary (including html_path)."),
     config: Optional[Path] = typer.Option(None, "--config", help="Path to config.yaml"),
 ) -> None:
-    """Export interactive LATTICE-BRAIN visuals: tree, current, memory, takeover, status, help, dream, audit, or diagnostics."""
+    """Export interactive LATTICE visuals: tree, current, memory, takeover, status, kickoff, revise, todo, rules, help, dream, audit, or diagnostics."""
     runtime = BrainRuntime(load_config(config))
     mode = (view or "tree").strip().lower()
     try:
@@ -589,7 +600,7 @@ def serve_events(
     """Serve local HTTP `/health`, `/api/status`, `/api/events` (JSON & SSE), `/tree`, and `/api/tree`."""
     runtime = BrainRuntime(load_config(config))
     srv = create_telemetry_server(runtime, host=host, port=port)
-    typer.echo(f"Serving LATTICE-BRAIN telemetry on http://{host}:{port} (/health, /api/status, /api/events, /tree, /api/tree)")
+    typer.echo(f"Serving LATTICE telemetry on http://{host}:{port} (/health, /api/status, /api/events, /tree, /api/tree)")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

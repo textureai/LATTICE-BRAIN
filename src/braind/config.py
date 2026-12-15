@@ -1,4 +1,4 @@
-"""Configuration models and loader for LATTICE-BRAIN (`braind`)."""
+"""Configuration models and loader for LATTICE (`braind`)."""
 
 from __future__ import annotations
 
@@ -10,8 +10,18 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
 
-DEFAULT_HOME = Path.home() / ".lattice-brain"
+DEFAULT_HOME = Path.home() / ".lattice"
+LEGACY_HOME = Path.home() / ".lattice-brain"
 DEFAULT_CONFIG_PATH = DEFAULT_HOME / "config.yaml"
+
+
+def resolve_default_home() -> Path:
+    """Prefer `~/.lattice`, seamlessly falling back to existing `~/.lattice-brain` data if present."""
+    if (DEFAULT_HOME / "config.yaml").exists() or (DEFAULT_HOME / "brain.db").exists():
+        return DEFAULT_HOME
+    if (LEGACY_HOME / "config.yaml").exists() or (LEGACY_HOME / "brain.db").exists():
+        return LEGACY_HOME
+    return DEFAULT_HOME
 
 
 class StorageConfig(BaseModel):
@@ -80,20 +90,26 @@ class BrainConfig(BaseModel):
 
 def load_config(path: str | Path | None = None) -> BrainConfig:
     """Load `BrainConfig` from YAML, falling back to safe local defaults if missing."""
-    env_override = os.environ.get("LATTICE_BRAIN_CONFIG")
-    target = Path(path or env_override or DEFAULT_CONFIG_PATH).expanduser()
+    env_override = os.environ.get("LATTICE_CONFIG") or os.environ.get("LATTICE_BRAIN_CONFIG")
+    active_home = resolve_default_home()
+    target = Path(path or env_override or (active_home / "config.yaml")).expanduser()
     if not target.exists():
-        cfg = BrainConfig()
+        cfg = BrainConfig(
+            storage=StorageConfig(
+                db_path=str(active_home / "brain.db"),
+                working_set_root=str(active_home / "working-set"),
+            )
+        )
     else:
         raw = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
         if not isinstance(raw, dict):
             raise ValueError(f"Config at {target} must be a YAML mapping")
         cfg = BrainConfig.model_validate(raw)
 
-    db_env = os.environ.get("LATTICE_BRAIN_DB")
+    db_env = os.environ.get("LATTICE_DB") or os.environ.get("LATTICE_BRAIN_DB")
     if db_env:
         cfg.storage.db_path = db_env
-    ws_env = os.environ.get("LATTICE_BRAIN_WORKING_SET")
+    ws_env = os.environ.get("LATTICE_WORKING_SET") or os.environ.get("LATTICE_BRAIN_WORKING_SET")
     if ws_env:
         cfg.storage.working_set_root = ws_env
     return cfg

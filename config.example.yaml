@@ -1,6 +1,6 @@
 storage:
-  db_path: ~/.lattice-brain/brain.db
-  working_set_root: ~/.lattice-brain/working-set
+  db_path: ~/.lattice/brain.db
+  working_set_root: ~/.lattice/working-set
 
 embeddings:
   provider: local_hash   # local_hash (offline deterministic) | ollama | openai

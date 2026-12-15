@@ -298,7 +298,7 @@ def render_dream_panel_html(
     body = f"""
   <div class="hdr-top">
     <div>
-      <div class="kicker"><span class="dot"></span>LATTICE-BRAIN · IDLE DREAMING REVIEW</div>
+      <div class="kicker"><span class="dot"></span>LATTICE · IDLE DREAMING REVIEW</div>
       <div class="title">Dream Proposal Queue — {scope_label}</div>
       <div class="subtitle">Read-only evidence synthesis. Proposals NEVER auto-mutate canonical memory until explicitly approved.</div>
     </div>
@@ -470,7 +470,7 @@ document.getElementById("q").addEventListener("input", (e) => {{
 }});
 render();
 """
-    return _wrap_html("LATTICE-BRAIN · Idle Dreaming Review", "#a855f7", body, script)
+    return _wrap_html("LATTICE · Idle Dreaming Review", "#a855f7", body, script)
 
 
 def export_dream_panel(
@@ -498,7 +498,7 @@ def render_diff_guard_panel_html(report: dict[str, Any]) -> str:
     body = f"""
   <div class="hdr-top">
     <div>
-      <div class="kicker"><span class="dot"></span>LATTICE-BRAIN · DIFF GUARD &amp; CLAIM-TRUTH</div>
+      <div class="kicker"><span class="dot"></span>LATTICE · DIFF GUARD &amp; CLAIM-TRUTH</div>
       <div class="title">{status_label} — {proj}</div>
       <div class="subtitle">Enforces active Hard NML exclusion walls and multi-language Claim-Truth checks (Python, TS/JS, Go, Rust) directly on code diffs.</div>
     </div>
@@ -581,7 +581,7 @@ function render() {{
 }}
 render();
 """
-    return _wrap_html("LATTICE-BRAIN · Diff Guard Report", accent, body, script)
+    return _wrap_html("LATTICE · Diff Guard Report", accent, body, script)
 
 
 def export_diff_guard_panel(report: dict[str, Any], output_path: str | Path) -> Path:
@@ -603,7 +603,7 @@ def render_audit_panel_html(bundle: dict[str, Any]) -> str:
     body = f"""
   <div class="hdr-top">
     <div>
-      <div class="kicker"><span class="dot"></span>LATTICE-BRAIN · EPISTEMIC PR AUDIT</div>
+      <div class="kicker"><span class="dot"></span>LATTICE · EPISTEMIC PR AUDIT</div>
       <div class="title">Portable Verification Ledger — {proj}</div>
       <div class="subtitle">Shareable proof audit of discharged obligations, unforgeable server-executed witnesses, Hard NML walls honored, and LFL dead ends avoided.</div>
     </div>
@@ -713,7 +713,7 @@ function render() {{
 }}
 render();
 """
-    return _wrap_html("LATTICE-BRAIN · Epistemic PR Audit", "#3b82f6", body, script)
+    return _wrap_html("LATTICE · Epistemic PR Audit", "#3b82f6", body, script)
 
 
 def export_audit_panel(bundle: dict[str, Any], output_path: str | Path) -> Path:
@@ -734,7 +734,7 @@ def render_diagnostics_panel_html(diag: dict[str, Any]) -> str:
     body = """
   <div class="hdr-top">
     <div>
-      <div class="kicker"><span class="dot"></span>LATTICE-BRAIN · HOST &amp; ENGINE DIAGNOSTICS</div>
+      <div class="kicker"><span class="dot"></span>LATTICE · HOST &amp; ENGINE DIAGNOSTICS</div>
       <div class="title">MCP Host Matrix, Embeddings &amp; Store Health</div>
       <div class="subtitle">Verified binary paths, live stdio MCP handshake, offline semantic embedding engine, and SQLite WAL invariants.</div>
     </div>
@@ -804,7 +804,7 @@ function render() {{
 }}
 render();
 """
-    return _wrap_html("LATTICE-BRAIN · Host & Engine Diagnostics", accent, body, script)
+    return _wrap_html("LATTICE · Host & Engine Diagnostics", accent, body, script)
 
 
 def export_diagnostics_panel(diag: dict[str, Any], output_path: str | Path) -> Path:

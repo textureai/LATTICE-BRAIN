@@ -137,7 +137,7 @@ class BrainRuntime:
         active_rules = self.rules.list_rules(project_id=project_id, include_inactive=False)["rules"]
 
         # Build indestructible hard floor (Master Rules + Goal + Hard NML Walls)
-        floor_lines = [f"# LATTICE-BRAIN Active Context (project={project_id}, thread={thread_id})"]
+        floor_lines = [f"# LATTICE Active Context (project={project_id}, thread={thread_id})"]
         if active_rules:
             floor_lines.append("## MASTER RULES (FOLLOW FOR EVERY GOAL)")
             for r in active_rules:

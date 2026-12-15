@@ -1,10 +1,10 @@
 ---
-name: lattice-brain
-description: Interactive LATTICE-BRAIN workflow for T3 Code, Codex, Grok, Cursor, Antigravity, and Claude Code. Supports `/lattice-brain` (interactive setup Q&A), `goal`, `revise`, `todo`, `rules`, `rule`, `research`, `reflect`, `tree`, `tree current`, `memory`, `dream`, `check-diff`, `export`, `diagnostics`, `status`, `help`, `handoff`, `takeover`, `debug`, `portal`, and `verify` — zero MCP jargon required from the user.
+name: lattice
+description: Interactive LATTICE workflow for T3 Code, Codex, Grok, Cursor, Antigravity, and Claude Code. Supports `/lattice` (interactive setup Q&A), `goal`, `revise`, `todo`, `rules`, `rule`, `research`, `reflect`, `tree`, `tree current`, `memory`, `dream`, `check-diff`, `export`, `diagnostics`, `status`, `help`, `handoff`, `takeover`, `debug`, `portal`, and `verify` — zero MCP jargon required from the user.
 ---
-# LATTICE-BRAIN Interactive Skill (`/lattice-brain`)
+# LATTICE Interactive Skill (`/lattice`)
 
-**Core UX Rule:** The user should NEVER have to type MCP tool names, JSON schemas, `project_id`, `thread_id`, or PLR/NML jargon. YOU handle all `lattice-brain` MCP calls silently under the hood, ask short plain-English questions only when genuinely needed, and drive work to verified completion.
+**Core UX Rule:** The user should NEVER have to type MCP tool names, JSON schemas, `project_id`, `thread_id`, or PLR/NML jargon. YOU handle all `lattice` MCP calls silently under the hood, ask short plain-English questions only when genuinely needed, and drive work to verified completion.
 
 ## Automatic Identity Defaults (Never Ask the User for IDs)
 
@@ -16,7 +16,7 @@ description: Interactive LATTICE-BRAIN workflow for T3 Code, Codex, Grok, Cursor
 
 ## Subcommands (Parse the User's Invocation)
 
-### 1. `/lattice-brain` or `/lattice-brain setup` or `/lattice-brain goal <description>`
+### 1. `/lattice` or `/lattice setup` or `/lattice goal <description>`
 Start a new structured goal with minimal friction.
 
 1. First call `brain_context_pack(project_id=<slug>, thread_id="auto", query=<user text or "active goal">)` to check if an active goal or project memory already exists.
@@ -34,12 +34,12 @@ Start a new structured goal with minimal friction.
    - **Automatically render the Goal Kickoff & Plan Card** right after compiling so the user immediately sees you understood the goal, the ordered execution plan, minimal floor, cheapest kill-test, locked Hard NML guardrails, and any inherited project context:
      - Call `plr_render_tree(project_id=<slug>, goal_id=<goal_id>, view="kickoff", actor=<your actor name>)`.
      - If your host supports `html_preview` / `html_render` (e.g. T3 Code), preview `html_path` with `html_preview` and render it inline via `html_render` using the exact `contentHeight`. Otherwise link `html_path` with a short plain-English summary.
-   - If the user picked **design first**: explore alternatives, log any rejected naive approach via `plr_branch_step` (refuted -> LFL dead end), summarize in plain English, and offer `/lattice-brain handoff`.
+   - If the user picked **design first**: explore alternatives, log any rejected naive approach via `plr_branch_step` (refuted -> LFL dead end), summarize in plain English, and offer `/lattice handoff`.
    - If the user picked **build straight through**: enter the **Autonomous Execution Loop** below immediately!
 
 ---
 
-### 1b. `/lattice-brain revise <goal revision>` (Structurally Revise the Active Goal)
+### 1b. `/lattice revise <goal revision>` (Structurally Revise the Active Goal)
 Structurally revise the active or paused goal mid-flight (changing scope, minimal floor, cheapest kill-test, adding/updating/superseding obligations, or adding/relaxing Hard NML walls) while preserving already-verified work.
 
 1. Call `brain_context_pack(project_id=<slug>, thread_id="auto", query="active goal obligations walls")` and read `brain://goal/<active_goal_id>/state` to inspect exact existing `obligation_id`s and `wall_id`s.
@@ -54,27 +54,27 @@ Structurally revise the active or paused goal mid-flight (changing scope, minima
 
 ---
 
-### 1c. `/lattice-brain todo` & `/lattice-brain todo <item>` (Shared Project To-Do List)
+### 1c. `/lattice todo` & `/lattice todo <item>` (Shared Project To-Do List)
 Manage a persistent project-scoped To-Do backlog that **both the user and any agent/model** can add to, update, and complete across threads.
 
-- **`/lattice-brain todo`** (no item): calls `project_todo(project_id=<slug>, action="list")` and displays the visual Project To-Do Board inline (`html_preview` + `html_render`).
-- **`/lattice-brain todo <item>`**: calls `project_todo(project_id=<slug>, action="add", title=<item>, added_by="user")` (inferring `priority="high"`/`"urgent"` if the user specifies urgency, and linking the active `goal_id` if one exists) and renders the updated To-Do Board inline!
-- **`/lattice-brain todo done <id or text>`** / **`start <id or text>`** / **`remove <id or text>`**: calls `project_todo(project_id=<slug>, action="done"|"start"|"delete", todo_id=<ref>)` and renders the updated To-Do Board inline.
+- **`/lattice todo`** (no item): calls `project_todo(project_id=<slug>, action="list")` and displays the visual Project To-Do Board inline (`html_preview` + `html_render`).
+- **`/lattice todo <item>`**: calls `project_todo(project_id=<slug>, action="add", title=<item>, added_by="user")` (inferring `priority="high"`/`"urgent"` if the user specifies urgency, and linking the active `goal_id` if one exists) and renders the updated To-Do Board inline!
+- **`/lattice todo done <id or text>`** / **`start <id or text>`** / **`remove <id or text>`**: calls `project_todo(project_id=<slug>, action="done"|"start"|"delete", todo_id=<ref>)` and renders the updated To-Do Board inline.
 - **Agent hygiene:** During complex multi-step work, proactively add discovered follow-up tasks via `project_todo(project_id=<slug>, action="add", title=..., added_by=<actor>)` and mark items `done` as you complete them.
 
 ---
 
-### 1d. `/lattice-brain rules` & `/lattice-brain rule <new rule>` (Standing Master Agent Rules)
+### 1d. `/lattice rules` & `/lattice rule <new rule>` (Standing Master Agent Rules)
 Standing directives automatically injected into the **indestructible Hard Floor** of `brain_context_pack` so every agent & model follows them on every goal.
 
-- **`/lattice-brain rules`**: calls `master_rules(action="list", project_id=<slug>)` and displays the numbered Master Rules Card inline (`html_preview` + `html_render`).
-- **`/lattice-brain rule <new rule>`**: calls `master_rules(action="add", statement=<new rule>, scope="global"` — or `scope="project"` if the user explicitly says "for this project" — `project_id=<slug>, enforcement="must"|"avoid"|"prefer")` and renders the updated Master Rules Card inline!
+- **`/lattice rules`**: calls `master_rules(action="list", project_id=<slug>)` and displays the numbered Master Rules Card inline (`html_preview` + `html_render`).
+- **`/lattice rule <new rule>`**: calls `master_rules(action="add", statement=<new rule>, scope="global"` — or `scope="project"` if the user explicitly says "for this project" — `project_id=<slug>, enforcement="must"|"avoid"|"prefer")` and renders the updated Master Rules Card inline!
 - **Interactive removal via chat:** Whenever the user asks in chat to remove, drop, or disable a rule (e.g., *"remove rule #2"*, *"drop the rule about mocks"*), call `master_rules(action="remove", rule_id=<#number, rule_id, or matching phrase>, project_id=<slug>)` and re-render the updated Master Rules Card inline.
 - **Mandatory adherence:** On every goal, check `## MASTER RULES (FOLLOW FOR EVERY GOAL)` from `brain_context_pack` and follow every active rule without exception.
 
 ---
 
-### 2. `/lattice-brain takeover` (Resume & Drive Toward the Active Goal)
+### 2. `/lattice takeover` (Resume & Drive Toward the Active Goal)
 Use when switching models/providers or opening a brand-new thread in T3 Code.
 
 1. Derive `project_id` from cwd (or accept an explicit `<project_id>` argument if the user named one) and call `brain_context_pack(project_id=<slug>, thread_id="auto", query="active goal obligations walls dead ends decisions")`.
@@ -88,7 +88,7 @@ Use when switching models/providers or opening a brand-new thread in T3 Code.
 
 ---
 
-### 3. `/lattice-brain handoff` (Package State for Another Model or Later Session)
+### 3. `/lattice handoff` (Package State for Another Model or Later Session)
 Use right before switching providers in T3 Code or pausing for the day.
 
 1. Ensure every dead end / failed approach tried in this thread is recorded via `plr_branch_step` (refuted -> LFL).
@@ -98,11 +98,11 @@ Use right before switching providers in T3 Code or pausing for the day.
 5. Reply with:
    - What is verified & done
    - What obligations remain open (and the exact `next_intervention`)
-   - Exact copy-paste prompt for the next thread/model: **`/lattice-brain takeover`**
+   - Exact copy-paste prompt for the next thread/model: **`/lattice takeover`**
 
 ---
 
-### 4. `/lattice-brain debug <symptom>` (Anti-Loop Debugging)
+### 4. `/lattice debug <symptom>` (Anti-Loop Debugging)
 1. Call `brain_context_pack` to check for existing dead ends or walls.
 2. Compile a debugging goal (`plr_goal_compile`) whose **first obligation is the cheapest deterministic reproduction / kill-test** (`o_repro`), followed by root-cause isolation (`o_root_cause`), fix (`o_fix`), and regression verification (`o_verify`).
 3. Every time a hypothesis is falsified, **immediately log it via `plr_branch_step`** (so it enters LFL dead ends — never retry a refuted hypothesis!).
@@ -111,7 +111,7 @@ Use right before switching providers in T3 Code or pausing for the day.
 
 ---
 
-### 5. `/lattice-brain portal <idea A> -> <idea B>` (Cross-Domain Analogy Check)
+### 5. `/lattice portal <idea A> -> <idea B>` (Cross-Domain Analogy Check)
 1. Extract explicit `endpoint_a` and `endpoint_b` (elements, relations, constraint tags, scope, incidence).
 2. Call `portal_check` honestly — do NOT inflate independent supports (paraphrases of one source share the same `source_artifact_id`).
 3. If the portal passes, call `portal_transport` for the target claim and clearly explain that transferred claims are `candidate_evidence_only` until verified in the target domain.
@@ -119,7 +119,7 @@ Use right before switching providers in T3 Code or pausing for the day.
 
 ---
 
-### 6. `/lattice-brain verify` (Audit & Honest Closure)
+### 6. `/lattice verify` (Audit & Honest Closure)
 1. Run `claim_truth_check(source_code, filename=<path>)` on every Python, TypeScript/JS, Go, or Rust file created or modified for the active goal. Fix any Claim-Truth findings and re-check.
 2. Prefer **unforgeable server-executed witnesses**: call `plr_verify_command(goal_id, obligation_id, command=[...], cwd=<repo_root>, watch_paths=[...])` so `braind` itself executes the real test/build command, binds `git HEAD` + watched-file SHA-256 fingerprints, and mints a `server_executed` witness. (Never submit fake `single_sample` guesses — they cap at `0.50` and cannot pass the `0.80` Publish Gate.)
 3. Run `plr_check_diff(project_id=<slug>, repo_path=<repo_root>)` to ensure zero Hard NML wall violations or Claim-Truth defects remain in the git diff; if `html_path` is returned and your host supports `html_preview` / `html_render`, render the **Diff Guard Panel** inline!
@@ -127,7 +127,7 @@ Use right before switching providers in T3 Code or pausing for the day.
 
 ---
 
-### 7. `/lattice-brain research <problem>` (Iterative Ratchet Loop for Open / Hard Problems)
+### 7. `/lattice research <problem>` (Iterative Ratchet Loop for Open / Hard Problems)
 Use for unsolved, exploratory, or multi-round problems where one pass is not expected to reach universal closure.
 
 1. Call `brain_context_pack(project_id=<slug>, thread_id="auto", query=<problem>)` to inherit existing goals, Hard NML walls, LFL dead ends, portals, and `next_intervention`.
@@ -138,22 +138,22 @@ Use for unsolved, exploratory, or multi-round problems where one pass is not exp
    - Immediately log every refuted hypothesis to LFL (`plr_branch_step(..., mark_dead_end=True, rationale=...)`) and every proven impossibility/counterexample boundary as a Hard NML wall (`plr_nml_add(severity="hard", ...)`).
    - Whenever a round isolates a sharper structural bottleneck on an open obligation, call **`plr_obligation_refine`** to decompose that obligation into concrete child sub-obligations (keep `supersede_parent=False` so the overarching proof/target gate stays intact unless genuinely replaced by mandatory children).
    - Ground cross-domain leaps with `portal_check` / `portal_transport`, re-anchor prose with `plr_coherence_reset`, and persist verified findings to `kg_manage` and Working Set files (`DECISIONS.md`, `DEAD_ENDS.md`, `OPEN_LOOPS.md`).
-4. When pausing at a checkpoint (budget reached or switching models/threads), call `plr_goal_close` with a **specific** `next_intervention` and `next_observable_result` so `honest_incomplete_checkpoint` hands off exact direction — never bluff `verified_conclusion`. For unattended multi-round ratcheting in T3 Code, pair with `/goal` or a fresh cross-model `/lattice-brain takeover` thread.
+4. When pausing at a checkpoint (budget reached or switching models/threads), call `plr_goal_close` with a **specific** `next_intervention` and `next_observable_result` so `honest_incomplete_checkpoint` hands off exact direction — never bluff `verified_conclusion`. For unattended multi-round ratcheting in T3 Code, pair with `/goal` or a fresh cross-model `/lattice takeover` thread.
 
 ---
 
-### 8. `/lattice-brain tree`, `/lattice-brain tree current`, & `/lattice-brain memory` (Visual Feedback Cockpit)
+### 8. `/lattice tree`, `/lattice tree current`, & `/lattice memory` (Visual Feedback Cockpit)
 Render interactive visuals live from SQLite, Working Set, and MCL-Lite:
-- **`/lattice-brain tree [project_id]`** (`view="tree"`): Full 4-column Reasoning Tree-Grid + Timeline Scrubber showing every step and *why each hypothesis was chosen*.
-- **`/lattice-brain tree current [project_id]`** (`view="current"`): Focused **Live Frontier HUD** (open obligations, live MCL steering + preferred/avoided operators, competing PML hypotheses with $S_b$ bars, guarding Hard NML walls, recent LFL dead ends, and a 1-click **Memory Snapshot** tab).
-- **`/lattice-brain memory [project_id]`** (`view="memory"`): **Current Memory Snapshot** (Working Set files, Scoped Memories & Bookmarks, Bi-Temporal Knowledge Graph facts with verbatim spans, Pending Dream Proposals, and live scope/text filters).
+- **`/lattice tree [project_id]`** (`view="tree"`): Full 4-column Reasoning Tree-Grid + Timeline Scrubber showing every step and *why each hypothesis was chosen*.
+- **`/lattice tree current [project_id]`** (`view="current"`): Focused **Live Frontier HUD** (open obligations, live MCL steering + preferred/avoided operators, competing PML hypotheses with $S_b$ bars, guarding Hard NML walls, recent LFL dead ends, and a 1-click **Memory Snapshot** tab).
+- **`/lattice memory [project_id]`** (`view="memory"`): **Current Memory Snapshot** (Working Set files, Scoped Memories & Bookmarks, Bi-Temporal Knowledge Graph facts with verbatim spans, Pending Dream Proposals, and live scope/text filters).
 
 1. Call `plr_render_tree(project_id=<slug>, view="tree"|"current"|"memory")` (or pass `goal_id` if specified).
 2. If running in T3 Code with `html_preview` / `html_render`, preview `html_path` with `html_preview` and render it inline with `html_render` using the preview's exact `contentHeight`. Otherwise return the clickable link to `html_path`.
 
 ---
 
-### 9. `/lattice-brain reflect` (MCL Meta-Control Reflection & Next-Hypothesis Steering)
+### 9. `/lattice reflect` (MCL Meta-Control Reflection & Next-Hypothesis Steering)
 Inspect the goal's full trajectory of reasoning steps, failure signatures, stagnant operators, and Policy Lattice telemetry, then explicitly steer the next hypothesis generation.
 
 1. Call `mcl_reflect_and_steer(goal_id=<active_goal_id>)` (and `mcl_failure_observations` if deeper failure grouping is needed).
@@ -162,7 +162,7 @@ Inspect the goal's full trajectory of reasoning steps, failure signatures, stagn
 
 ---
 
-### 10. `/lattice-brain status [project_id]` (Live Status & State Update Card)
+### 10. `/lattice status [project_id]` (Live Status & State Update Card)
 Show a crisp live snapshot of where the project stands and what changed recently (recent `run_events` feed, latest verified wins, open blocker, next planned intervention, MCL steering, and memory/KG/wall counts).
 
 1. Call `plr_render_tree(project_id=<slug>, view="status")` (or pass `goal_id` if specified). Also emit this card at the end of a research round or checkpoint when summarizing progress.
@@ -171,15 +171,15 @@ Show a crisp live snapshot of where the project stands and what changed recently
 
 ---
 
-### 11. `/lattice-brain help` (Interactive Guide & Command Reference Box)
-Show an interactive overview card explaining everything LATTICE-BRAIN does (Obligation DAG & PLR, Hard NML walls, MCL-Lite & Portals, Memory/KG/Dreaming) plus filterable command reference and live store counts.
+### 11. `/lattice help` (Interactive Guide & Command Reference Box)
+Show an interactive overview card explaining everything LATTICE does (Obligation DAG & PLR, Hard NML walls, MCL-Lite & Portals, Memory/KG/Dreaming) plus filterable command reference and live store counts.
 
 1. Call `plr_render_tree(view="help")`.
 2. If running in T3 Code with `html_preview` / `html_render`, preview `html_path` with `html_preview` and render it inline via `html_render` using the exact `contentHeight`. Otherwise return a plain-English summary with a clickable link to `html_path`.
 
 ---
 
-### 12. `/lattice-brain dream [scan | approve <id> | reject <id>]` (Idle Dreaming Review Panel)
+### 12. `/lattice dream [scan | approve <id> | reject <id>]` (Idle Dreaming Review Panel)
 Scan completed goals, KG contradictions, and confirmed portals into proposal-only Idle Dreaming suggestions — and review/approve/reject them in a rich interactive panel without ever auto-mutating canonical memory.
 
 1. Call `memory_dream_review(action="scan"|"list"|"approve"|"reject", project_id=<slug>, proposal_id=<id>)`.
@@ -187,7 +187,7 @@ Scan completed goals, KG contradictions, and confirmed portals into proposal-onl
 
 ---
 
-### 13. `/lattice-brain check-diff [--staged]` (Hard NML + Multi-Language Claim-Truth Diff Guard Panel)
+### 13. `/lattice check-diff [--staged]` (Hard NML + Multi-Language Claim-Truth Diff Guard Panel)
 Scan the current repository's `git diff` against every active Hard NML exclusion wall and run multi-language Claim-Truth checks (Python, TypeScript/JS, Go, Rust) across modified files.
 
 1. Call `plr_check_diff(project_id=<slug>, repo_path=<cwd>, staged=<bool>)`.
@@ -195,7 +195,7 @@ Scan the current repository's `git diff` against every active Hard NML exclusion
 
 ---
 
-### 14. `/lattice-brain export` or `/lattice-brain audit` (Epistemic PR Audit & Portable Bundle Panel)
+### 14. `/lattice export` or `/lattice audit` (Epistemic PR Audit & Portable Bundle Panel)
 Generate a GitHub PR-ready Markdown Epistemic Audit Summary (discharged obligations, unforgeable `server_executed` witnesses, Hard NML walls honored, LFL dead ends avoided) plus a shareable HTML Audit Panel and portable JSON bundle.
 
 1. Call `brain_export(project_id=<slug>, fmt="markdown", export_panel=True)`.
@@ -203,7 +203,7 @@ Generate a GitHub PR-ready Markdown Epistemic Audit Summary (discharged obligati
 
 ---
 
-### 15. `/lattice-brain diagnostics` (Host MCP Wiring & Semantic Embedding Panel)
+### 15. `/lattice diagnostics` (Host MCP Wiring & Semantic Embedding Panel)
 Inspect MCP host wiring (Codex, Grok, Cursor, Antigravity, Gemini CLI, Claude), live stdio MCP probe, offline semantic embedding backend (`local_onnx` / `ollama` / `local_hash`), and SQLite WAL health.
 
 1. Call `brain_diagnostics(run_mcp_probe=True, export_panel=True)`.

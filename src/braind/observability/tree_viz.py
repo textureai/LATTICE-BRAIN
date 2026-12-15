@@ -173,7 +173,7 @@ def _resolve_goal(
             """
         ).fetchone()
         if row is None:
-            raise ValueError("No goals found in LATTICE-BRAIN store")
+            raise ValueError("No goals found in LATTICE store")
         return dict(row)
 
 
@@ -828,7 +828,7 @@ def build_reasoning_tree_data(
                 or f"Active hard walls: {sum(1 for w in walls if w['severity'] == 'hard')}; LFL dead ends: {sum(1 for b in branches if b['manifold'] == 'lfl')}; Portals: {len(portals)}."
             ),
             "impact": (
-                "Ready for /lattice-brain takeover or next refinement round without losing any wall or dead end."
+                "Ready for /lattice takeover or next refinement round without losing any wall or dead end."
                 if outcome != "verified_conclusion"
                 else "Passed Publish Gate honestly with deterministic verification."
             ),
@@ -1057,7 +1057,7 @@ def render_reasoning_tree_html(data: dict[str, Any]) -> str:
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>LATTICE-BRAIN Reasoning Tree — {goal_title_esc}</title>
+<title>LATTICE Reasoning Tree — {goal_title_esc}</title>
 <style>
   *, *::before, *::after {{ box-sizing: border-box; }}
   html, body {{

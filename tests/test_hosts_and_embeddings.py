@@ -31,8 +31,8 @@ def test_setup_hosts_backups_validation_and_dry_run(tmp_path: Path) -> None:
     # 1. Dry run leaves configs untouched
     dry = setup_hosts(home_dir=fake_home, braind_bin="/usr/local/bin/braind", dry_run=True, run_probe=False)
     assert dry["configured_count"] == 2
-    assert "lattice-brain" not in codex_cfg.read_text(encoding="utf-8")
-    assert "lattice-brain" not in cursor_cfg.read_text(encoding="utf-8")
+    assert "lattice" not in codex_cfg.read_text(encoding="utf-8")
+    assert "lattice" not in cursor_cfg.read_text(encoding="utf-8")
 
     # 2. Real setup creates timestamped backups, preserves existing servers, and writes valid TOML/JSON
     res = setup_hosts(home_dir=fake_home, braind_bin="/usr/local/bin/braind", dry_run=False, run_probe=False)
@@ -40,12 +40,12 @@ def test_setup_hosts_backups_validation_and_dry_run(tmp_path: Path) -> None:
     codex_parsed = tomllib.loads(codex_cfg.read_text(encoding="utf-8"))
     assert codex_parsed["model"] == "o3"
     assert codex_parsed["mcp_servers"]["other"]["command"] == "/bin/echo"
-    assert codex_parsed["mcp_servers"]["lattice-brain"]["command"] == "/usr/local/bin/braind"
-    assert codex_parsed["mcp_servers"]["lattice-brain"]["args"] == ["mcp"]
+    assert codex_parsed["mcp_servers"]["lattice"]["command"] == "/usr/local/bin/braind"
+    assert codex_parsed["mcp_servers"]["lattice"]["args"] == ["mcp"]
 
     cursor_parsed = json.loads(cursor_cfg.read_text(encoding="utf-8"))
     assert cursor_parsed["mcpServers"]["existing"]["command"] == "node"
-    assert cursor_parsed["mcpServers"]["lattice-brain"]["command"] == "/usr/local/bin/braind"
+    assert cursor_parsed["mcpServers"]["lattice"]["command"] == "/usr/local/bin/braind"
 
     # Backups exist
     assert list((fake_home / ".codex").glob("config.toml.*.bak"))
@@ -65,7 +65,7 @@ def test_live_mcp_stdio_handshake_probe() -> None:
     probe = probe_mcp_stdio(bin_path, timeout_s=12.0)
     assert probe["ok"] is True
     assert probe["tool_count"] >= 29
-    assert probe["server_name"] == "lattice-brain"
+    assert probe["server_name"] == "lattice"
 
 
 def test_offline_embeddings_auto_fallback_ollama_and_reindex(tmp_path: Path) -> None:

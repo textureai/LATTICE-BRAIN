@@ -20,18 +20,18 @@ class HostSpec:
     display_name: str
     config_relpath: str
     fmt: str  # "toml" or "json"
-    server_key: str = "lattice-brain"
-    alias_keys: tuple[str, ...] = ("lattice-brain", "lattice_brain")
+    server_key: str = "lattice"
+    alias_keys: tuple[str, ...] = ("lattice", "lattice-brain", "lattice_brain")
     detect_dir_relpath: str = ""
 
 
 HOST_SPECS: tuple[HostSpec, ...] = (
-    HostSpec("codex", "Codex CLI / T3 Code", ".codex/config.toml", "toml", "lattice-brain", ("lattice-brain", "lattice_brain"), ".codex"),
-    HostSpec("grok", "Grok CLI / T3 Code", ".grok/config.toml", "toml", "lattice-brain", ("lattice-brain", "lattice_brain"), ".grok"),
-    HostSpec("cursor", "Cursor IDE", ".cursor/mcp.json", "json", "lattice-brain", ("lattice-brain", "lattice_brain"), ".cursor"),
-    HostSpec("antigravity", "Gemini / Antigravity", ".gemini/config/mcp_config.json", "json", "lattice-brain", ("lattice-brain", "lattice_brain"), ".gemini"),
-    HostSpec("gemini_cli", "Gemini CLI", ".gemini/settings.json", "json", "lattice-brain", ("lattice-brain", "lattice_brain"), ".gemini"),
-    HostSpec("claude", "Claude Code", ".claude.json", "json", "lattice-brain", ("lattice-brain", "lattice_brain"), ".claude"),
+    HostSpec("codex", "Codex CLI / T3 Code", ".codex/config.toml", "toml", "lattice", ("lattice", "lattice-brain", "lattice_brain"), ".codex"),
+    HostSpec("grok", "Grok CLI / T3 Code", ".grok/config.toml", "toml", "lattice", ("lattice", "lattice-brain", "lattice_brain"), ".grok"),
+    HostSpec("cursor", "Cursor IDE", ".cursor/mcp.json", "json", "lattice", ("lattice", "lattice-brain", "lattice_brain"), ".cursor"),
+    HostSpec("antigravity", "Gemini / Antigravity", ".gemini/config/mcp_config.json", "json", "lattice", ("lattice", "lattice-brain", "lattice_brain"), ".gemini"),
+    HostSpec("gemini_cli", "Gemini CLI", ".gemini/settings.json", "json", "lattice", ("lattice", "lattice-brain", "lattice_brain"), ".gemini"),
+    HostSpec("claude", "Claude Code", ".claude.json", "json", "lattice", ("lattice", "lattice-brain", "lattice_brain"), ".claude"),
 )
 
 
@@ -219,7 +219,7 @@ def setup_hosts(
     dry_run: bool = False,
     run_probe: bool = True,
 ) -> dict[str, Any]:
-    """Wire LATTICE-BRAIN MCP server into detected (or explicitly selected) agent hosts safely."""
+    """Wire LATTICE MCP server into detected (or explicitly selected) agent hosts safely."""
     home = (home_dir or Path.home()).expanduser().resolve()
     resolved_bin = resolve_braind_binary(braind_bin)
     wanted = {h.strip().lower() for h in hosts} if hosts else None

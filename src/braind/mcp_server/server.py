@@ -1,4 +1,4 @@
-"""Official MCP server (`FastMCP`) exposing all 19 LATTICE-BRAIN tools and 3 `brain://` resources."""
+"""Official MCP server (`FastMCP`) exposing all 32 LATTICE tools and 3 `brain://` resources."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ from braind.verifiers.diff_guard import check_diff_against_project
 
 def create_mcp_server(runtime: BrainRuntime) -> FastMCP:
     """Create a configured `FastMCP` server bound to `runtime`."""
-    mcp = FastMCP("lattice-brain")
+    mcp = FastMCP("lattice")
 
     # ------------------------------------------------------------------
     # 3 MCP Resources (`brain://...`)
@@ -830,7 +830,7 @@ def create_mcp_server(runtime: BrainRuntime) -> FastMCP:
         output_path: str | None = None,
         include_html: bool = False,
     ) -> dict[str, Any]:
-        """Render interactive LATTICE-BRAIN visuals from live SQLite + Working Set + MCL state.
+        """Render interactive LATTICE visuals from live SQLite + Working Set + MCL state.
 
         `view`:
         - `'tree'` (default): full 4-column Reasoning Tree-Grid + Timeline Scrubber with hypothesis rationales.
@@ -838,7 +838,7 @@ def create_mcp_server(runtime: BrainRuntime) -> FastMCP:
         - `'memory'`: Current Memory Snapshot (Working Set, Scoped Memories, Bookmarks, Bi-Temporal KG facts, Pending Dream Proposals).
         - `'takeover'`: compact Takeover Ingestion Card confirming inherited goal, walls, LFL dead ends, memory, MCL steering, and next step.
         - `'status'` (alias `'update'`): compact State Update Pulse Card showing what changed recently (`run_events`), latest verified wins, current open blocker, and MCL steering.
-        - `'help'`: interactive Help & Command Reference box explaining LATTICE-BRAIN's architecture and every `/lattice-brain` command.
+        - `'help'`: interactive Help & Command Reference box explaining LATTICE's architecture and every `/lattice` command.
         - `'dream'`: interactive Idle Dreaming Review Cockpit panel (pending/approved/rejected proposals + evidence).
         - `'audit'`: interactive Epistemic PR Audit & Portability panel (obligations, unforgeable witnesses, Hard NML, copyable PR Markdown).
         - `'kickoff'` (alias `'goal'`): Goal Kickoff & Execution Plan Card confirming goal understanding, minimal floor, cheapest kill-test, ordered obligation plan, Hard NML walls, and inherited project context.

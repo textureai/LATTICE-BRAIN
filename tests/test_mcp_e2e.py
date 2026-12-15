@@ -185,18 +185,18 @@ def test_local_http_and_sse_telemetry_and_cli(tmp_path):
     home_dir = tmp_path / "cli_home"
     r_init = runner.invoke(cli_app, ["init", "--home", str(home_dir), "--emit-skill"])
     assert r_init.exit_code == 0
-    assert "lattice-brain" in r_init.stdout
+    assert "lattice" in r_init.stdout
 
-    r_doc = runner.invoke(cli_app, ["doctor", "--config", str(home_dir / "config.yaml")], env={"LATTICE_BRAIN_DB": str(home_dir / "brain.db")})
+    r_doc = runner.invoke(cli_app, ["doctor", "--config", str(home_dir / "config.yaml")], env={"LATTICE_DB": str(home_dir / "brain.db")})
     assert r_doc.exit_code == 0
     assert json.loads(r_doc.stdout)["ok"] is True
 
-    # `install-skills` copies bundled `/lattice-brain` workflow skill cleanly
-    skill_target = tmp_path / "skills" / "lattice-brain"
+    # `install-skills` copies bundled `/lattice` workflow skill cleanly
+    skill_target = tmp_path / "skills" / "lattice"
     r_skill = runner.invoke(cli_app, ["install-skills", "--target", str(skill_target)])
     assert r_skill.exit_code == 0
     assert (skill_target / "SKILL.md").exists()
-    assert "/lattice-brain takeover" in (skill_target / "SKILL.md").read_text(encoding="utf-8")
+    assert "/lattice takeover" in (skill_target / "SKILL.md").read_text(encoding="utf-8")
 
 
 def test_cross_thread_zero_id_takeover(tmp_path):

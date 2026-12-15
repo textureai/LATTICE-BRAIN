@@ -1,4 +1,4 @@
-"""Live Current Frontier HUD & Memory Snapshot visualizer for LATTICE-BRAIN.
+"""Live Current Frontier HUD & Memory Snapshot visualizer for LATTICE.
 
 Renders a focused cockpit combining:
 1. Current Frontier (active open obligations, competing PML hypotheses with S_b
@@ -818,7 +818,7 @@ def render_current_snapshot_html(data: dict[str, Any], *, initial_tab: str = "fr
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>LATTICE-BRAIN Live Cockpit — {title_esc}</title>
+<title>LATTICE Live Cockpit — {title_esc}</title>
 <style>
   *, *::before, *::after {{ box-sizing: border-box; }}
   html, body {{
@@ -1670,7 +1670,7 @@ def render_takeover_card_html(data: dict[str, Any], *, actor: str = "") -> str:
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>LATTICE-BRAIN Takeover Ingested — {title_esc}</title>
+<title>LATTICE Takeover Ingested — {title_esc}</title>
 <style>
   *, *::before, *::after {{ box-sizing: border-box; }}
   html, body {{
@@ -1967,7 +1967,7 @@ def render_takeover_card_html(data: dict[str, Any], *, actor: str = "") -> str:
 
   <div class="foot">
     <div class="foot-chips" id="memChips"></div>
-    <span id="footHint">Run /lattice-brain tree or /lattice-brain memory to expand</span>
+    <span id="footHint">Run /lattice tree or /lattice memory to expand</span>
   </div>
 </div>
 
@@ -2118,7 +2118,7 @@ def render_update_card_html(data: dict[str, Any]) -> str:
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>LATTICE-BRAIN State Update — {title_esc}</title>
+<title>LATTICE State Update — {title_esc}</title>
 <style>
   *, *::before, *::after {{ box-sizing: border-box; }}
   html, body {{
@@ -2407,7 +2407,7 @@ def render_update_card_html(data: dict[str, Any]) -> str:
 
   <div class="foot">
     <div class="chips" id="footChips"></div>
-    <span>/lattice-brain tree · /lattice-brain memory · /lattice-brain reflect</span>
+    <span>/lattice tree · /lattice memory · /lattice reflect</span>
   </div>
 </div>
 
@@ -2542,7 +2542,7 @@ if (MC.kg_active > 0) footChips.appendChild(el("span", "pill ok", `${{MC.kg_acti
 
 
 def render_help_card_html(store: BrainStore) -> str:
-    """Render an interactive Help & Command Reference box explaining LATTICE-BRAIN."""
+    """Render an interactive Help & Command Reference box explaining LATTICE."""
     counts = store.summary_counts()
     total_goals = sum(counts.get("goals", {}).values())
     active_goals = int(counts.get("goals", {}).get("active", 0)) + int(counts.get("goals", {}).get("paused", 0))
@@ -2592,144 +2592,144 @@ def render_help_card_html(store: BrainStore) -> str:
         ],
         "commands": [
             {
-                "cmd": "/lattice-brain  |  goal <desc>",
+                "cmd": "/lattice  |  goal <desc>",
                 "group": "workflow",
                 "badge": "Start",
                 "tone": "info",
                 "desc": "Interactive 2–4 question setup; locks hard boundaries, compiles the obligation DAG, renders a Goal Kickoff & Plan Card, and starts work.",
             },
             {
-                "cmd": "/lattice-brain revise <changes>",
+                "cmd": "/lattice revise <changes>",
                 "group": "workflow",
                 "badge": "Revise",
                 "tone": "warn",
                 "desc": "Structurally revises the active goal (adds/updates/supersedes obligations, adjusts floor/kill-test/walls) while preserving verified work, then displays a Revision Diff Card showing what is new vs unchanged.",
             },
             {
-                "cmd": "/lattice-brain todo [item | done <item>]",
+                "cmd": "/lattice todo [item | done <item>]",
                 "group": "workflow",
                 "badge": "To-Do",
                 "tone": "ok",
                 "desc": "Shows the shared project To-Do Board (user + agent tasks) or adds/completes items so complex multi-step projects stay organized across threads.",
             },
             {
-                "cmd": "/lattice-brain rules  |  rule <new rule>",
+                "cmd": "/lattice rules  |  rule <new rule>",
                 "group": "workflow",
                 "badge": "Rules",
                 "tone": "warn",
                 "desc": "Shows or adds standing Master Rules injected into every goal's Hard Floor across all models; ask in chat to remove any rule by number or phrase.",
             },
             {
-                "cmd": "/lattice-brain research <problem>",
+                "cmd": "/lattice research <problem>",
                 "group": "workflow",
                 "badge": "Ratchet",
                 "tone": "info",
                 "desc": "Multi-round iterative ratchet loop for open/hard problems: refines obligations mid-flight, locks walls, kills dead ends to LFL.",
             },
             {
-                "cmd": "/lattice-brain debug <symptom>",
+                "cmd": "/lattice debug <symptom>",
                 "group": "workflow",
                 "badge": "Anti-Loop",
                 "tone": "err",
                 "desc": "Compiles cheapest deterministic repro kill-test first, isolates root cause, and logs every falsified guess to LFL.",
             },
             {
-                "cmd": "/lattice-brain handoff",
+                "cmd": "/lattice handoff",
                 "group": "handoff",
                 "badge": "Save",
                 "tone": "warn",
                 "desc": "Packages walls, LFL dead ends, Working Set decisions, and the exact next_intervention checkpoint for another model or later session.",
             },
             {
-                "cmd": "/lattice-brain takeover [project]",
+                "cmd": "/lattice takeover [project]",
                 "group": "handoff",
                 "badge": "Resume",
                 "tone": "ok",
                 "desc": "Auto-ingests project state in a brand-new thread/provider, renders a Takeover Ingestion Card, and immediately resumes work.",
             },
             {
-                "cmd": "/lattice-brain status [project]",
+                "cmd": "/lattice status [project]",
                 "group": "visuals",
                 "badge": "Pulse",
                 "tone": "info",
                 "desc": "Renders the live State Update Card: recent activity feed, latest verified wins, current blocker, next intervention, and MCL steering.",
             },
             {
-                "cmd": "/lattice-brain tree [project]",
+                "cmd": "/lattice tree [project]",
                 "group": "visuals",
                 "badge": "Scrubber",
                 "tone": "portal",
                 "desc": "Full 4-column interactive Reasoning Tree-Grid + timeline scrubber showing every hypothesis, why it was chosen, kill-tests, and audits.",
             },
             {
-                "cmd": "/lattice-brain tree current [project]",
+                "cmd": "/lattice tree current [project]",
                 "group": "visuals",
                 "badge": "Cockpit",
                 "tone": "info",
                 "desc": "Focused Live Frontier HUD (open obligations, MCL steering, PML candidates, guarding walls/LFL) with a 1-click Memory Snapshot tab.",
             },
             {
-                "cmd": "/lattice-brain memory [project]",
+                "cmd": "/lattice memory [project]",
                 "group": "visuals",
                 "badge": "Memory",
                 "tone": "ok",
                 "desc": "Current Memory Snapshot: Working Set files, Scoped Memories & Bookmarks, Bi-Temporal KG facts, and pending Dream proposals.",
             },
             {
-                "cmd": "/lattice-brain dream [project]",
+                "cmd": "/lattice dream [project]",
                 "group": "steering",
                 "badge": "Dream",
                 "tone": "portal",
                 "desc": "Scans for reusable patterns/consolidations and opens the interactive Dream Review board to approve or reject proposals.",
             },
             {
-                "cmd": "/lattice-brain check-diff",
+                "cmd": "/lattice check-diff",
                 "group": "steering",
                 "badge": "Guard",
                 "tone": "warn",
                 "desc": "Audits your git diff against active Hard NML walls and multi-language Claim-Truth checks (Python, TS/JS, Go, Rust) with a Diff Guard panel.",
             },
             {
-                "cmd": "/lattice-brain reflect",
+                "cmd": "/lattice reflect",
                 "group": "steering",
                 "badge": "MCL",
                 "tone": "portal",
                 "desc": "Runs MCL-Lite reflection over trajectory & failure signatures to stop repeating stagnant operators and steer the next hypothesis.",
             },
             {
-                "cmd": "/lattice-brain portal <A> -> <B>",
+                "cmd": "/lattice portal <A> -> <B>",
                 "group": "steering",
                 "badge": "Analogy",
                 "tone": "portal",
                 "desc": "Validates cross-domain structural isomorphisms (independent supports n_ind, hardness H) and transports candidate claims safely.",
             },
             {
-                "cmd": "/lattice-brain verify",
+                "cmd": "/lattice verify",
                 "group": "steering",
                 "badge": "Gate",
                 "tone": "ok",
                 "desc": "Runs Claim-Truth lint, server-executed verification + code staleness fingerprints, and evaluates the honest 0.80 Publish Gate.",
             },
             {
-                "cmd": "/lattice-brain export [project]",
+                "cmd": "/lattice export [project]",
                 "group": "visuals",
                 "badge": "Audit",
                 "tone": "ok",
                 "desc": "Exports a portable project bundle + Epistemic PR Audit panel (verified obligations, walls, witnesses, copyable PR Markdown).",
             },
             {
-                "cmd": "/lattice-brain diagnostics",
+                "cmd": "/lattice diagnostics",
                 "group": "visuals",
                 "badge": "Health",
                 "tone": "info",
                 "desc": "Shows Host MCP wiring status, active offline/API embedding backend, and SQLite store diagnostics panel.",
             },
             {
-                "cmd": "/lattice-brain help",
+                "cmd": "/lattice help",
                 "group": "visuals",
                 "badge": "Guide",
                 "tone": "info",
-                "desc": "Shows this interactive LATTICE-BRAIN architecture & command reference card.",
+                "desc": "Shows this interactive LATTICE architecture & command reference card.",
             },
         ],
     }
@@ -2740,7 +2740,7 @@ def render_help_card_html(store: BrainStore) -> str:
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>LATTICE-BRAIN Help &amp; Command Reference</title>
+<title>LATTICE Help &amp; Command Reference</title>
 <style>
   *, *::before, *::after {{ box-sizing: border-box; }}
   html, body {{
@@ -2945,7 +2945,7 @@ def render_help_card_html(store: BrainStore) -> str:
 <div class="shell">
   <div>
     <div class="hdr-top">
-      <span class="kicker"><span class="dot"></span>LATTICE-BRAIN · Guide &amp; Commands</span>
+      <span class="kicker"><span class="dot"></span>LATTICE · Guide &amp; Commands</span>
       <div class="chips" id="liveStats"></div>
     </div>
     <p class="subtitle">Persistent reasoning DAG, Hard NML guardrails, MCL-Lite steering, cross-model handoff, and scoped memory — zero MCP jargon required.</p>
@@ -2953,14 +2953,14 @@ def render_help_card_html(store: BrainStore) -> str:
 
   <div>
     <div class="sec-hdr">
-      <span class="sec-title">What LATTICE-BRAIN Does</span>
+      <span class="sec-title">What LATTICE Does</span>
     </div>
     <div class="pillars" id="pillarsGrid"></div>
   </div>
 
   <div>
     <div class="sec-hdr">
-      <span class="sec-title">Slash Commands (/lattice-brain ...)</span>
+      <span class="sec-title">Slash Commands (/lattice ...)</span>
       <div class="tabs" id="groupTabs">
         <button data-group="all" class="active">All (20)</button>
         <button data-group="workflow">Workflow</button>
@@ -3053,12 +3053,12 @@ def export_help_card(
     output_path: str | Path | None = None,
     include_html: bool = False,
 ) -> dict[str, Any]:
-    """Generate and persist the interactive LATTICE-BRAIN Help & Command Reference Card."""
+    """Generate and persist the interactive LATTICE Help & Command Reference Card."""
     html = render_help_card_html(store)
     if output_path is not None:
         out = Path(output_path).expanduser().resolve()
     else:
-        out = (store.db_path.parent / "visuals" / "lattice_brain_help.html").resolve()
+        out = (store.db_path.parent / "visuals" / "lattice_help.html").resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(html, encoding="utf-8")
 
@@ -3067,7 +3067,7 @@ def export_help_card(
         "view": "help",
         "project_id": "global",
         "goal_id": None,
-        "goal_title": "LATTICE-BRAIN Help & Command Reference",
+        "goal_title": "LATTICE Help & Command Reference",
         "goal_status": "help",
         "html_path": str(out),
         "summary": counts,
@@ -3113,7 +3113,7 @@ def render_goal_kickoff_card_html(
         .replace("<", "&lt;")
         .replace(">", "&gt;")
     )
-    doc_title = f"LATTICE-BRAIN Goal Revised — {title_esc}" if is_revision else f"LATTICE-BRAIN Goal Kickoff — {title_esc}"
+    doc_title = f"LATTICE Goal Revised — {title_esc}" if is_revision else f"LATTICE Goal Kickoff — {title_esc}"
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -3476,7 +3476,7 @@ def render_goal_kickoff_card_html(
   </div>
 
   <div class="foot">
-    <span>Track progress anytime with /lattice-brain status or /lattice-brain tree</span>
+    <span>Track progress anytime with /lattice status or /lattice tree</span>
     <span id="revHint"></span>
   </div>
 </div>
@@ -3703,7 +3703,7 @@ def render_todo_board_html(
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>LATTICE-BRAIN Project To-Do List — {proj_esc}</title>
+<title>LATTICE Project To-Do List — {proj_esc}</title>
 <style>
   *, *::before, *::after {{ box-sizing: border-box; }}
   html, body {{
@@ -4010,7 +4010,7 @@ def render_todo_board_html(
   <div class="todo-list" id="todoList"></div>
 
   <div class="foot">
-    <span>Add: <code class="cmd">/lattice-brain todo &lt;item&gt;</code> · Complete: <code class="cmd">/lattice-brain todo done &lt;item&gt;</code></span>
+    <span>Add: <code class="cmd">/lattice todo &lt;item&gt;</code> · Complete: <code class="cmd">/lattice todo done &lt;item&gt;</code></span>
     <span id="footCount"></span>
   </div>
 </div>
@@ -4089,7 +4089,7 @@ function renderList() {{
   if (!filtered.length) {{
     list.appendChild(el("div", "empty", (B.items || []).length
       ? "No to-do items match the current filter."
-      : "No to-do items yet — add one with /lattice-brain todo <item>."));
+      : "No to-do items yet — add one with /lattice todo <item>."));
     return;
   }}
 
@@ -4192,7 +4192,7 @@ def render_master_rules_html(
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>LATTICE-BRAIN Master Rules — {scope_esc}</title>
+<title>LATTICE Master Rules — {scope_esc}</title>
 <style>
   *, *::before, *::after {{ box-sizing: border-box; }}
   html, body {{
@@ -4461,7 +4461,7 @@ def render_master_rules_html(
   <div class="rule-list" id="ruleList"></div>
 
   <div class="foot">
-    <span>Add: <code class="cmd">/lattice-brain rule &lt;new rule&gt;</code> · Remove: say <code class="cmd">"remove rule #N"</code> in chat</span>
+    <span>Add: <code class="cmd">/lattice rule &lt;new rule&gt;</code> · Remove: say <code class="cmd">"remove rule #N"</code> in chat</span>
     <span id="footCount"></span>
   </div>
 </div>
@@ -4530,7 +4530,7 @@ function renderRules() {{
   if (!filtered.length) {{
     list.appendChild(el("div", "empty", activeRules.length
       ? "No master rules match the current filter."
-      : "No master rules defined yet — add one with /lattice-brain rule <new rule>."));
+      : "No master rules defined yet — add one with /lattice rule <new rule>."));
     return;
   }}
 

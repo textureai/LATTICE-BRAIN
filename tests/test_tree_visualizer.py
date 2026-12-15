@@ -445,16 +445,16 @@ def test_current_frontier_hud_and_memory_snapshot_views(tmp_path):
         {"view": "help", "include_html": True},
     )
     assert help_res["view"] == "help"
-    assert "What LATTICE-BRAIN Does" in help_res["html"]
-    assert "/lattice-brain status" in help_res["html"]
-    assert "/lattice-brain revise" in help_res["html"]
-    assert "/lattice-brain todo" in help_res["html"]
-    assert "/lattice-brain rules" in help_res["html"]
-    assert "/lattice-brain dream" in help_res["html"]
-    assert "/lattice-brain check-diff" in help_res["html"]
-    assert "/lattice-brain export" in help_res["html"]
-    assert "/lattice-brain diagnostics" in help_res["html"]
-    assert "/lattice-brain help" in help_res["html"]
+    assert "What LATTICE Does" in help_res["html"]
+    assert "/lattice status" in help_res["html"]
+    assert "/lattice revise" in help_res["html"]
+    assert "/lattice todo" in help_res["html"]
+    assert "/lattice rules" in help_res["html"]
+    assert "/lattice dream" in help_res["html"]
+    assert "/lattice check-diff" in help_res["html"]
+    assert "/lattice export" in help_res["html"]
+    assert "/lattice diagnostics" in help_res["html"]
+    assert "/lattice help" in help_res["html"]
 
     # 2e. Goal Kickoff & Plan Card (`view="kickoff"`)
     kick_res = _call_tool(
@@ -512,8 +512,8 @@ def test_current_frontier_hud_and_memory_snapshot_views(tmp_path):
 
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/help", timeout=5) as r:
             hbody = r.read().decode()
-            assert "What LATTICE-BRAIN Does" in hbody
-            assert "/lattice-brain takeover" in hbody
+            assert "What LATTICE Does" in hbody
+            assert "/lattice takeover" in hbody
 
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/kickoff?project_id=mem-only&actor=codex", timeout=5) as r:
             kbody = r.read().decode()

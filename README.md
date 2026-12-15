@@ -1,27 +1,27 @@
-# LATTICE-BRAIN (`braind`)
+# LATTICE (`braind` / `lattice`)
 
 **A local-first cognitive sidecar and guardrail ledger for AI coding and research agents.**
 
 Modern AI agents (Claude, Codex/OpenAI, Grok, Gemini/Antigravity, Cursor, Ollama/SGLang) are brilliant in short bursts—but on hard, multi-turn engineering or research work they routinely drift, repeat the same broken fix four times, lose constraints when context compacts or when you switch models, hand-wave cross-domain analogies, and claim *"done!"* without proof.
 
-**`LATTICE-BRAIN`** fixes this by moving the structured reasoning state **outside** the model into a single lightweight Python MCP sidecar (`braind`) backed by one SQLite WAL database (`~/.lattice-brain/brain.db`) and plain Markdown working-set files. Every provider you use shares the same obligation graph, standing Master Rules, project To-Do backlog, hard constraints, dead-end ledger, unforgeable verification gates, meta-control reflection loop, and scoped memory—with **zero external servers, Docker, or cloud dependencies**.
+**`LATTICE`** fixes this by moving the structured reasoning state **outside** the model into a single lightweight Python MCP sidecar (`braind`) backed by one SQLite WAL database (`~/.lattice/brain.db`) and plain Markdown working-set files. Every provider you use shares the same obligation graph, standing Master Rules, project To-Do backlog, hard constraints, dead-end ledger, unforgeable verification gates, meta-control reflection loop, and scoped memory—with **zero external servers, Docker, or cloud dependencies**.
 
 ---
 
 ## What People Use It For
 
 1. **Zero-Context-Loss Model Handoffs (e.g., Grok / Gemini → Codex / Claude)**
-   Design architecture, lock hard constraints, and rule out dead ends with one model; type `/lattice-brain handoff`, open a fresh thread with a different model, and type `/lattice-brain takeover`. The second model inherits the exact active goal, open obligations, Master Rules, hard walls, dead ends, and decisions automatically—and renders a **Takeover Ingestion Card** confirming everything inherited with zero copy-pasting or manual IDs.
+   Design architecture, lock hard constraints, and rule out dead ends with one model; type `/lattice handoff`, open a fresh thread with a different model, and type `/lattice takeover`. The second model inherits the exact active goal, open obligations, Master Rules, hard walls, dead ends, and decisions automatically—and renders a **Takeover Ingestion Card** confirming everything inherited with zero copy-pasting or manual IDs.
 2. **Anti-Loop Debugging & Mid-Flight Goal Revision**
-   Forces the agent to state the binding constraint and cheapest kill-test before editing code. Every falsified hypothesis is durably recorded as an **LFL dead end**, **MCL-Lite** reflects on failed trajectories to steer the next hypothesis toward an orthogonal strategy, and `/lattice-brain revise` structurally updates active goals/obligations mid-flight while preserving verified work and rendering a visual **Goal Revision Diff Card**.
+   Forces the agent to state the binding constraint and cheapest kill-test before editing code. Every falsified hypothesis is durably recorded as an **LFL dead end**, **MCL-Lite** reflects on failed trajectories to steer the next hypothesis toward an orthogonal strategy, and `/lattice revise` structurally updates active goals/obligations mid-flight while preserving verified work and rendering a visual **Goal Revision Diff Card**.
 3. **Unforgeable Verification, Code Staleness & Diff Guard**
    Single-sample LLM self-confidence is hard-capped at **`0.50`**, so an agent literally cannot pass the **`0.80` Publish Gate** on vibes alone. `plr_verify_command` runs the real test/build command inside `braind` itself, binds `git HEAD` + watched-file SHA-256 fingerprints, and automatically marks discharged obligations **`stale`** if watched code changes later. Multi-language **Claim-Truth** checks (Python AST + TypeScript/JS, Go, Rust) and **Diff Guard** (`braind check-diff` + optional git pre-commit hook) block silent exception swallowing, unchecked SQL writes, and Hard NML wall violations before commit.
 4. **Standing Master Rules & Shared Project To-Do Backlog**
-   Lock standing rules once (`/lattice-brain rule <rule>`) and they are automatically injected into the **indestructible Hard Floor** of `brain_context_pack` for every agent on every goal (removable conversationally via chat). Manage complex projects with a persistent User + Agent **Project To-Do Board** (`/lattice-brain todo`) shared across every model and thread.
+   Lock standing rules once (`/lattice rule <rule>`) and they are automatically injected into the **indestructible Hard Floor** of `brain_context_pack` for every agent on every goal (removable conversationally via chat). Manage complex projects with a persistent User + Agent **Project To-Do Board** (`/lattice todo`) shared across every model and thread.
 5. **Honest Cross-Domain Architecture & Research Reasoning (Portals + Ratcheting)**
    Stress-tests analogies before transferring ideas across domains using structural incidence checks, pure-NumPy SVD fiber geometry, and bipartite anti-echo-chamber support counting (so five paraphrases of one source still count as $n_{\text{ind}} = 1$). Transferred claims are marked `candidate_evidence_only` until revalidated in the target domain and flip `stale` automatically if either endpoint changes.
 6. **Interactive Visual Reasoning & Epistemic Cockpit**
-   Renders zero-dependency interactive HTML cards inline (or in the browser via `braind serve-events`): **Goal Kickoff & Plan Card**, **Goal Revision Diff Card**, **Reasoning Tree-Grid + Timeline Scrubber** (explaining *why* each hypothesis was chosen), **Live Frontier HUD**, **Live Status Pulse**, **Takeover Card**, **Memory Snapshot**, **Project To-Do Board**, **Master Rules Card**, **Dreaming Review**, **Diff Guard**, **PR Epistemic Audit**, **Diagnostics**, and **`/lattice-brain help`**.
+   Renders zero-dependency interactive HTML cards inline (or in the browser via `braind serve-events`): **Goal Kickoff & Plan Card**, **Goal Revision Diff Card**, **Reasoning Tree-Grid + Timeline Scrubber** (explaining *why* each hypothesis was chosen), **Live Frontier HUD**, **Live Status Pulse**, **Takeover Card**, **Memory Snapshot**, **Project To-Do Board**, **Master Rules Card**, **Dreaming Review**, **Diff Guard**, **PR Epistemic Audit**, **Diagnostics**, and **`/lattice help`**.
 7. **Scoped Memory, Offline Semantic Recall & Portable PR Audits**
    Keep global personal rules (`scope="global"`), per-project architecture decisions (`scope="project"`), and thread scratchpads strictly isolated—with hybrid FTS5 + offline semantic embeddings (`local_onnx` / `ollama` / `local_hash`), verbatim `sha256` span-grounded bi-temporal Knowledge Graph facts, 30-day reversible `forget`/`restore`/`purge`, proposal-only Idle Dreaming with interactive approval, and SHA-256 portable bundle + GitHub PR Epistemic Audit exports.
 
@@ -36,7 +36,7 @@ flowchart TB
         CLI["braind CLI (17 commands: init · setup-hosts · install-skills · doctor · status · todo · rules · check-diff · verify-cmd · export · dream · render-tree · serve-events ...)"]
     end
 
-    subgraph Braind["LATTICE-BRAIN Sidecar (braind — Local Python Process)"]
+    subgraph Braind["LATTICE Sidecar (braind — Local Python Process)"]
         MCP["FastMCP Server (32 tools + 3 brain:// resources)"]
         PLR["PLR Engine\nObligation DAG · Refine & Revise · Hard NML Walls · 21-Op S_b · LFL Dead Ends · Proof Ladder · 0.80 Publish Gate"]
         MCL["MCL-Lite Meta-Controller\nFail-Closed Guards · Policy Lattice (min_sample=8) · Failure Observations · Reflect & Steer"]
@@ -47,7 +47,7 @@ flowchart TB
         VIZ["Observability & Visual Cockpit\n/tree · /current · /memory · /kickoff · /revise · /status · /takeover · /todo · /rules · /help · /dream · /panel/audit · /panel/diagnostics · SSE"]
     end
 
-    subgraph Store["Local Persistence (~/.lattice-brain/)"]
+    subgraph Store["Local Persistence (~/.lattice/)"]
         DB[("SQLite WAL (19 tables · 34 enum CHECK constraints · FTS5 + Semantic Vectors · Append-Only run_events)")]
         WS["Markdown Working Set (DECISIONS.md · DEAD_ENDS.md · OPEN_LOOPS.md)"]
     end
@@ -87,13 +87,13 @@ git clone https://github.com/textureai/LATTICE-BRAIN.git
 cd LATTICE-BRAIN
 pip install -e ".[dev]"
 
-# Create ~/.lattice-brain/ (config.yaml, brain.db, working-set/)
+# Create ~/.lattice/ (config.yaml, brain.db, working-set/)
 braind init
 
 # Wire MCP automatically into Claude, Codex, Grok, Cursor, Antigravity & Gemini CLI (with backups + live probe)
 braind setup-hosts
 
-# Install the zero-jargon `/lattice-brain` slash skill across all supported hosts
+# Install the zero-jargon `/lattice` slash skill across all supported hosts
 braind install-skills
 
 # Verify SQLite WAL integrity, migrations, and all 34 enum CHECK constraints
@@ -109,7 +109,7 @@ If you prefer configuring a host manually instead of running `braind setup-hosts
 ```json
 {
   "mcpServers": {
-    "lattice-brain": {
+    "lattice": {
       "command": "braind",
       "args": ["mcp"]
     }
@@ -120,7 +120,7 @@ If you prefer configuring a host manually instead of running `braind setup-hosts
 **TOML clients (Codex `~/.codex/config.toml`, Grok `~/.grok/config.toml`):**
 
 ```toml
-[mcp_servers.lattice-brain]
+[mcp_servers.lattice]
 command = "braind"
 args = ["mcp"]
 startup_timeout_sec = 30
@@ -128,31 +128,31 @@ startup_timeout_sec = 30
 
 ---
 
-## Using `/lattice-brain` (No Jargon Required)
+## Using `/lattice` (No Jargon Required)
 
 Once `braind install-skills` is run, you never have to type MCP tool names or IDs—just use plain-English subcommands in any chat thread:
 
 | Command | What It Does |
 |---|---|
-| `/lattice-brain` or `/lattice-brain setup` | Asks 2–4 short plain-English questions (goal, hard no-gos, proof of done, design-first vs build-through), compiles the brain state, and renders the **Goal Kickoff & Plan Card**. |
-| `/lattice-brain goal <description>` | Fast-path goal compilation with automatic **Goal Kickoff & Plan Card** showing understanding, ordered plan, minimal floor, cheapest kill-test, and Hard NML walls. |
-| `/lattice-brain revise <revision>` | Structurally revises the active goal mid-flight (`plr_goal_revise`) while preserving verified work, and renders the **Goal Revision Diff Card** (`NEW`, `UPDATED`, `SUPERSEDED`, `RELAXED`, `UNCHANGED`). |
-| `/lattice-brain todo` / `todo <item>` | Views the shared User + Agent **Project To-Do Board** or adds/updates/completes project backlog items across threads. |
-| `/lattice-brain rules` / `rule <new rule>` | Views or adds standing **Master Agent Rules** injected into the Hard Floor for every goal (removable conversationally via chat). |
-| `/lattice-brain handoff` | Logs dead ends, locks discovered constraints, writes handoff memory/checkpoint, and prints the 1-line resume command. |
-| `/lattice-brain takeover` | Automatically loads the project's active/paused goal across threads (zero IDs needed), renders the **Takeover Ingestion Card**, and drives straight through remaining obligations. |
-| `/lattice-brain debug <symptom>` | Kill-test-first anti-loop debugging backed by LFL dead-end tracking and MCL steering. |
-| `/lattice-brain research <problem>` | Multi-round ratcheting loop with hypothesis rationales, mid-flight obligation refinement, and honest checkpoints. |
-| `/lattice-brain reflect` | Runs `mcl_reflect_and_steer` over the goal's trajectory to drop stagnant operators and steer the next hypothesis. |
-| `/lattice-brain portal <A> -> <B>` | Stress-tests a cross-domain analogy for structural incidence, anti-echo support, and safe claim transport. |
-| `/lattice-brain tree` / `tree current` / `memory` | Renders the interactive **Reasoning Tree-Grid** scrubber, **Live Frontier HUD**, or **Memory Snapshot**. |
-| `/lattice-brain status` | Renders the **Live Status & State Update Card** (recent `run_events`, latest verified wins, open blocker, MCL steering, and counts). |
-| `/lattice-brain verify` | Runs multi-language Claim-Truth checks + server-executed `plr_verify_command` witnesses + Diff Guard + staleness-checked `0.80` Publish Gate closure. |
-| `/lattice-brain check-diff [--staged]` | Scans `git diff` against active Hard NML walls and multi-language Claim-Truth rules, rendering the **Diff Guard Panel**. |
-| `/lattice-brain dream [scan\|approve\|reject]` | Runs proposal-only Idle Dreaming and opens the interactive **Dreaming Review Panel**. |
-| `/lattice-brain export` (or `audit`) | Generates a GitHub PR-ready **Epistemic Audit Summary**, HTML Audit Panel, and SHA-256 portable bundle. |
-| `/lattice-brain diagnostics` | Inspects MCP host wiring, live stdio MCP probe, offline semantic embeddings, and SQLite WAL health. |
-| `/lattice-brain help` | Renders an interactive **Guide & Command Reference Card** explaining everything LATTICE-BRAIN does with live store counts. |
+| `/lattice` or `/lattice setup` | Asks 2–4 short plain-English questions (goal, hard no-gos, proof of done, design-first vs build-through), compiles the brain state, and renders the **Goal Kickoff & Plan Card**. |
+| `/lattice goal <description>` | Fast-path goal compilation with automatic **Goal Kickoff & Plan Card** showing understanding, ordered plan, minimal floor, cheapest kill-test, and Hard NML walls. |
+| `/lattice revise <revision>` | Structurally revises the active goal mid-flight (`plr_goal_revise`) while preserving verified work, and renders the **Goal Revision Diff Card** (`NEW`, `UPDATED`, `SUPERSEDED`, `RELAXED`, `UNCHANGED`). |
+| `/lattice todo` / `todo <item>` | Views the shared User + Agent **Project To-Do Board** or adds/updates/completes project backlog items across threads. |
+| `/lattice rules` / `rule <new rule>` | Views or adds standing **Master Agent Rules** injected into the Hard Floor for every goal (removable conversationally via chat). |
+| `/lattice handoff` | Logs dead ends, locks discovered constraints, writes handoff memory/checkpoint, and prints the 1-line resume command. |
+| `/lattice takeover` | Automatically loads the project's active/paused goal across threads (zero IDs needed), renders the **Takeover Ingestion Card**, and drives straight through remaining obligations. |
+| `/lattice debug <symptom>` | Kill-test-first anti-loop debugging backed by LFL dead-end tracking and MCL steering. |
+| `/lattice research <problem>` | Multi-round ratcheting loop with hypothesis rationales, mid-flight obligation refinement, and honest checkpoints. |
+| `/lattice reflect` | Runs `mcl_reflect_and_steer` over the goal's trajectory to drop stagnant operators and steer the next hypothesis. |
+| `/lattice portal <A> -> <B>` | Stress-tests a cross-domain analogy for structural incidence, anti-echo support, and safe claim transport. |
+| `/lattice tree` / `tree current` / `memory` | Renders the interactive **Reasoning Tree-Grid** scrubber, **Live Frontier HUD**, or **Memory Snapshot**. |
+| `/lattice status` | Renders the **Live Status & State Update Card** (recent `run_events`, latest verified wins, open blocker, MCL steering, and counts). |
+| `/lattice verify` | Runs multi-language Claim-Truth checks + server-executed `plr_verify_command` witnesses + Diff Guard + staleness-checked `0.80` Publish Gate closure. |
+| `/lattice check-diff [--staged]` | Scans `git diff` against active Hard NML walls and multi-language Claim-Truth rules, rendering the **Diff Guard Panel**. |
+| `/lattice dream [scan\|approve\|reject]` | Runs proposal-only Idle Dreaming and opens the interactive **Dreaming Review Panel**. |
+| `/lattice export` (or `audit`) | Generates a GitHub PR-ready **Epistemic Audit Summary**, HTML Audit Panel, and SHA-256 portable bundle. |
+| `/lattice diagnostics` | Inspects MCP host wiring, live stdio MCP probe, offline semantic embeddings, and SQLite WAL health. |
+| `/lattice help` | Renders an interactive **Guide & Command Reference Card** explaining everything LATTICE does with live store counts. |
 
 ---
 
@@ -197,7 +197,7 @@ braind serve-events --port 7421
 #   /todo · /rules · /help · /dream · /panel/audit · /panel/diagnostics
 ```
 
-## Provider Configuration (`~/.lattice-brain/config.yaml`)
+## Provider Configuration (`~/.lattice/config.yaml`)
 
 For Mode B (**BOSS-Lite** direct orchestration or non-hash embeddings), `config.example.yaml` includes starter profiles for:
 - **Anthropic Claude** (`ANTHROPIC_API_KEY`)
